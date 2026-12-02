@@ -1,14 +1,51 @@
-.idea
-build
-/.dart_tool/
+# --- Dart / Flutter -------------------------------------------------------
+# Tool and build output.
+.dart_tool/
+.packages
+build/
+coverage/
+doc/api/
+.test_coverage.dart
+
+# Generated per-platform plugin resolution (rewritten by every `flutter pub get`).
+.flutter-plugins
+.flutter-plugins-dependencies
+
+# NOTE: pubspec.lock IS committed on purpose — this is an application, not a
+# reusable package, so the resolved dependency set is part of the build.
+# NOTE: linux/flutter/ephemeral/ is ignored by linux/.gitignore, which Flutter
+# regenerates as part of the platform template.
+
+# --- IDE / editor ---------------------------------------------------------
+.idea/
 *.iml
+*.ipr
+*.iws
+.vscode/
+*.swp
+*~
+.DS_Store
+
+# --- Debian packaging -----------------------------------------------------
+# dh_* scratch space and per-package manifests.
 debian/.debhelper/
-debian/debhelper-build-stamp
 debian/files
-debian/stom-pi-hmi.substvars
-debian/stom-pi-hmi.postrm.debhelper
+debian/debhelper-build-stamp
+debian/*.substvars
+debian/*.debhelper.log
+debian/*.postrm.debhelper
+
+# Staged package trees built by dh_install (source files are debian/<pkg>.*).
 debian/stom-pi-hmi/
 debian/stom-pi-hmi-desktop/
-debian/stom-pi-hmi-desktop.substvars
-debian/stom-pi-hmi-desktop.debhelper.log
-debian/stom-pi-hmi-desktop.postrm.debhelper
+
+# Anything dpkg-buildpackage writes inside the tree (normally it lands in the
+# parent directory, but debian/build-deb.sh builds in place).
+*.deb
+*.ddeb
+*.udeb
+*.buildinfo
+*.changes
+*.dsc
+*.tar.xz
+*.orig.tar.*
