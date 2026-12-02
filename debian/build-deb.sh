@@ -1,64 +1,124 @@
 #!/bin/bash
+#
+# Package the prebuilt Flutter-Pi bundle (build/flutter-pi/aarch64-generic) into
+# the stom-pi-hmi arm64 .deb.
+#
+# This exists because `dpkg-buildpackage` builds for the *host* architecture, and
+# debian/control pins this package to arm64: on an amd64 workstation we stage the
+# cross-built bundle by hand and let dpkg-deb assemble it. `make pi` produces the
+# bundle, `make deb-pi` runs this script.
+#
+# The control file is derived from the `Package: stom-pi-hmi` stanza in
+# debian/control (Version and Installed-Size added, debhelper substitution
+# variables dropped), so the two packaging paths cannot drift apart.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
 BUILD_DIR="$PROJECT_DIR/build/flutter-pi/aarch64-generic"
-VERSION=$(head -1 "$SCRIPT_DIR/changelog" | grep -oP '\(([^)]+)\)' | tr -d '()')
-PKG_NAME="stom-pi-hmi_${VERSION}_arm64"
-STAGE_DIR="$PROJECT_DIR/build/$PKG_NAME"
+
+PKG=stom-pi-hmi
+ARCH=arm64
+VERSION="$(dpkg-parsechangelog -l "$SCRIPT_DIR/changelog" -S Version)" || {
+    echo "error: cannot read the version from debian/changelog" >&2
+    exit 1
+}
+STAGE_DIR="$PROJECT_DIR/build/${PKG}_${VERSION}_${ARCH}"
 
 if [ ! -d "$BUILD_DIR" ]; then
-    echo "Build directory not found: $BUILD_DIR"
-    echo "Run 'flutterpi_tool build --release --arch=arm64' first."
+    echo "error: $BUILD_DIR is missing; run 'make pi' first" >&2
     exit 1
 fi
 
-echo "Staging package $PKG_NAME..."
-
+echo "Staging $PKG ${VERSION} (${ARCH})..."
 rm -rf "$STAGE_DIR"
+install -d "$STAGE_DIR/DEBIAN"
 
-# Control files
-mkdir -p "$STAGE_DIR/DEBIAN"
-MAINTAINER=$(grep '^Maintainer:' "$SCRIPT_DIR/control" | head -1)
-sed -n '/^Package: stom-pi-hmi$/,/^$/p' "$SCRIPT_DIR/control" \
-  | grep -v 'misc:Depends' \
-  | sed '/^Depends:/{N;s/Depends:\s*\n\s*/Depends: /}' \
-  > "$STAGE_DIR/DEBIAN/control"
-# Add required fields
-sed -i "/^Architecture:/a Version: $VERSION" "$STAGE_DIR/DEBIAN/control"
-grep -q '^Maintainer:' "$STAGE_DIR/DEBIAN/control" || sed -i "/^Version:/a $MAINTAINER" "$STAGE_DIR/DEBIAN/control"
-cp "$SCRIPT_DIR/stom-pi-hmi.postinst" "$STAGE_DIR/DEBIAN/postinst"
-cp "$SCRIPT_DIR/stom-pi-hmi.prerm" "$STAGE_DIR/DEBIAN/prerm"
-cp "$SCRIPT_DIR/stom-pi-hmi.postrm" "$STAGE_DIR/DEBIAN/postrm"
-chmod 755 "$STAGE_DIR/DEBIAN/postinst" "$STAGE_DIR/DEBIAN/prerm" "$STAGE_DIR/DEBIAN/postrm"
+# --- maintainer scripts -------------------------------------------------------
+for script in postinst prerm postrm; do
+    install -D -m 755 "$SCRIPT_DIR/${PKG}.${script}" "$STAGE_DIR/DEBIAN/${script}"
+done
 
-# Application bundle
-mkdir -p "$STAGE_DIR/usr/lib/stom-pi-hmi"
+# --- application bundle ------------------------------------------------------
+install -d "$STAGE_DIR/usr/lib/stom-pi-hmi"
 cp -a "$BUILD_DIR"/. "$STAGE_DIR/usr/lib/stom-pi-hmi/"
 
-# Wrapper script
-mkdir -p "$STAGE_DIR/usr/bin"
-cp "$SCRIPT_DIR/stom-pi-hmi.sh" "$STAGE_DIR/usr/bin/stom-pi-hmi"
-chmod 755 "$STAGE_DIR/usr/bin/stom-pi-hmi"
+install -D -m 755 "$SCRIPT_DIR/${PKG}.sh"      "$STAGE_DIR/usr/bin/${PKG}"
+install -D -m 644 "$SCRIPT_DIR/${PKG}.service" "$STAGE_DIR/usr/lib/systemd/system/${PKG}.service"
+install -D -m 644 "$SCRIPT_DIR/${PKG}.conf"    "$STAGE_DIR/etc/ld.so.conf.d/${PKG}.conf"
 
-# Systemd service
-mkdir -p "$STAGE_DIR/lib/systemd/system"
-cp "$SCRIPT_DIR/stom-pi-hmi.service" "$STAGE_DIR/lib/systemd/system/"
+# sudo drops any file in sudoers.d whose name contains a dot, and requires 0440.
+install -D -m 0440 "$SCRIPT_DIR/${PKG}.sudoers" "$STAGE_DIR/etc/sudoers.d/${PKG}"
 
-# ld.so config for libflutter_engine.so
-mkdir -p "$STAGE_DIR/etc/ld.so.conf.d"
-cp "$SCRIPT_DIR/stom-pi-hmi.conf" "$STAGE_DIR/etc/ld.so.conf.d/"
+# --- control -----------------------------------------------------------------
+SIZE="$(du -sk "$STAGE_DIR" | awk '{print $1}')"
 
-# sudoers drop-in for passwordless power commands (must be 0440; no dots in the name)
-mkdir -p "$STAGE_DIR/etc/sudoers.d"
-install -m 0440 "$SCRIPT_DIR/stom-pi-hmi.sudoers" "$STAGE_DIR/etc/sudoers.d/"
+python3 - "$SCRIPT_DIR/control" "$PKG" "$VERSION" "$ARCH" "$SIZE" > "$STAGE_DIR/DEBIAN/control" <<'PY'
+import sys
 
-# Calculate installed size (in KB)
-SIZE=$(du -sk "$STAGE_DIR" | awk '{print $1}')
-sed -i "/^Architecture:/a Installed-Size: $SIZE" "$STAGE_DIR/DEBIAN/control"
+control_path, pkg, version, arch, size = sys.argv[1:6]
 
-echo "Building .deb..."
-dpkg-deb --root-owner-group --build "$STAGE_DIR" "$PROJECT_DIR/build/$PKG_NAME.deb"
+# Split debian/control into paragraphs, keeping multi-line field values.
+stanzas, current = [], []
+for raw in open(control_path):
+    line = raw.rstrip('\n')
+    if not line.strip():
+        if current:
+            stanzas.append(current)
+            current = []
+        continue
+    current.append(line)
+if current:
+    stanzas.append(current)
 
-echo "Built: build/$PKG_NAME.deb"
+
+def parse(lines):
+    fields = {}
+    for line in lines:
+        if line[0] in ' \t' and fields:
+            key = next(reversed(fields))
+            fields[key].append(line.strip())
+        else:
+            key, _, value = line.partition(':')
+            fields[key.strip()] = [value.strip()] if value.strip() else []
+    return fields
+
+
+source = next(parse(s) for s in stanzas if s[0].startswith('Source:'))
+binary = next(parse(s) for s in stanzas if s[0] == 'Package: %s' % pkg)
+
+# Dependencies: flatten, drop debhelper substitution placeholders (${misc:Depends}
+# is empty for this package) and the empty entries they leave behind.
+depends = []
+for entry in ' '.join(binary.get('Depends', [])).split(','):
+    entry = entry.strip()
+    if entry and '$' not in entry:
+        depends.append(entry)
+
+out = [
+    'Package: %s' % pkg,
+    'Architecture: %s' % arch,
+    'Version: %s' % version,
+    'Installed-Size: %s' % size,
+    'Maintainer: %s' % ' '.join(source['Maintainer']),
+]
+if depends:
+    out.append('Depends: %s' % ', '.join(depends))
+for field in ('Replaces', 'Conflicts', 'Provides'):
+    if field in binary:
+        out.append('%s: %s' % (field, ' '.join(binary[field])))
+
+# Description keeps its long-form continuation lines (one leading space each).
+description = binary['Description']
+out.append('Description: %s' % description[0])
+for line in description[1:]:
+    out.append(' %s' % line)
+
+print('\n'.join(out))
+PY
+
+# --- build -------------------------------------------------------------------
+dpkg-deb --root-owner-group --build "$STAGE_DIR" \
+    "$PROJECT_DIR/build/${PKG}_${VERSION}_${ARCH}.deb"
+
+echo "Built: build/${PKG}_${VERSION}_${ARCH}.deb"

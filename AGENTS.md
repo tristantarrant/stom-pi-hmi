@@ -164,18 +164,40 @@ mod-ui repository at `../mod-ui`:
 
 ## Build & Run
 
+`make` on its own lists every target; the Makefile is the entry point for all
+of the below (`make help` is the same thing).
+
 ```bash
-flutter pub get
-flutter run -d linux  # For desktop testing
-flutter build linux   # For deployment
+make            # target list
+make deps       # flutter pub get
+make analyze    # flutter analyze lib (warnings reported, only errors fail)
+make run        # run on this machine (GTK window)
+make bundle     # Dart kernel only (build/flutter_assets) - fast compile check
+make linux      # desktop release build (MODE=debug for a debug build)
+make deb        # desktop package -> ../stom-pi-hmi-desktop_<version>_<arch>.deb
+make pi         # cross-build the arm64 flutter-pi bundle (build/flutter-pi/aarch64-generic)
+make deb-pi     # arm64 package from that bundle -> build/stom-pi-hmi_<version>_arm64.deb
+make clean      # flutter clean
+make distclean  # clean + drop the debian staging trees and dpkg scratch
 ```
+
+`make deb` goes through `dpkg-buildpackage` with `DEB_BUILD_PROFILES=desktop`.
+`make deb-pi` uses `debian/build-deb.sh`, which stages the cross-built arm64
+bundle by hand because `dpkg-buildpackage` builds for the host architecture and
+`debian/control` pins the Pi package to arm64; it derives the control file from
+the `Package: stom-pi-hmi` stanza in `debian/control`, so both paths agree.
+If a desktop build fails in CMake with "file INSTALL cannot find
+build/native_assets/linux", the build tree is stale after a Flutter upgrade:
+`make clean` first.
 
 ### Deployment to Raspberry Pi
 
 The app runs on a Raspberry Pi named `tatooine` via `flutter-pi`:
 
 ```bash
-flutterpi_tool run --release          # Build and deploy to Pi
+make deploy           # kill any running instance, build and deploy (PI_HOST=pi@other to override)
+make restart          # sudo systemctl restart stom-pi-hmi on the Pi
+flutterpi_tool run --release          # equivalent raw command
 ssh pi@tatooine "killall flutter-pi"  # Kill running instance (needed before redeploy if port 9898 conflict)
 ```
 
