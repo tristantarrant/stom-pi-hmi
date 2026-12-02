@@ -1,0 +1,47 @@
+stom-pi-hmi (1.0.0-4) unstable; urgency=medium
+
+  * Fix the desktop (GTK/amd64) build: linux/runner/my_application.cc
+    registered a "piede.dataforte.net/shutdown" method channel against a handler
+    defined further down in the same file, and that handler called a shutdown()
+    helper that was likewise defined only at the end. Both were used before
+    their definitions, so the runner did not compile. Nothing calls the channel
+    from Dart (power-off/reboot go through `sudo` and the sudoers drop-in), so
+    the dead channel, its handler and the helper are removed.
+  * Desktop profile: skip dh_dwz. dwz cannot process Flutter's prebuilt
+    libapp.so / libflutter_linux_gtk.so ("Unknown debugging section
+    .debug_str_offsets", ".debug_info section not present") and aborts the
+    package build; the Pi profile already skipped it for the same reason.
+    `DEB_BUILD_PROFILES=desktop dpkg-buildpackage -b` now produces
+    stom-pi-hmi-desktop again.
+  * Set the GTK window title to "Stom-Pi HMI" (was the old project name
+    "pi_ede_ui"), matching the desktop entry's Name=.
+
+ -- Dataforte <info@dataforte.fi>  Tue, 01 Dec 2026 12:00:00 +0200
+
+stom-pi-hmi (1.0.0-3) unstable; urgency=medium
+
+  * Rename package from rustyfoot-hmi to stom-pi-hmi: service unit, launcher
+    script, bundle directory and ld.so.conf.d entry all move under the new name.
+    Replaces/Conflicts the previous names so existing installs upgrade in place,
+    with leftover pre-rename enablement links and data directories (/var/lib/rustyfoot,
+    /var/cache/rustyfoot -> shared stom-pi tree) cleaned up/migrated at configure time.
+
+ -- Dataforte <info@dataforte.fi>  Tue, 20 Oct 2026 22:34:46 +0200
+
+rustyfoot-hmi (1.0.0-2) unstable; urgency=medium
+
+  * Install /etc/sudoers.d/rustyfoot-hmi drop-in allowing the service account
+    to run `shutdown now`, `reboot` and stop of rustyfoot-hmi.service without a
+    password prompt, as invoked by the HMI power-off dialog and exit-to-shell;
+    validated with visudo at install time and removed on remove/purge.
+  * Run as shared system user stom-pi instead of legacy modhost (created
+    idempotently in postinst, same pattern as stom-pi-modhost).
+  * Declare runtime dependency on sudo.
+
+ -- Dataforte <info@dataforte.fi>  Tue, 20 Oct 2026 22:24:12 +0200
+
+rustyfoot-hmi (1.0.0-1) unstable; urgency=low
+
+  * Initial release
+
+ -- Dataforte <info@dataforte.fi>  Tue, 11 Mar 2026 12:00:00 +0200

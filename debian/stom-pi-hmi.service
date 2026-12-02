@@ -1,0 +1,21 @@
+[Unit]
+Description=Stom-Pi HMI
+After=stom-pi.service
+Wants=stom-pi.service
+
+[Service]
+Type=simple
+User=stom-pi
+Environment=HOME=/var/lib/stom-pi
+Environment=XDG_CONFIG_HOME=/var/lib/stom-pi/.config
+Environment=XDG_DATA_HOME=/var/lib/stom-pi/.local/share
+Environment=XDG_CACHE_HOME=/var/cache/stom-pi
+Environment=MOD_DATA_DIR=/var/lib/stom-pi
+Environment=MOD_USER_FILES_DIR=/var/lib/stom-pi/user-files
+Environment=MOD_USER_PEDALBOARDS_DIR=/var/lib/stom-pi/pedalboards
+ExecStart=/usr/bin/stom-pi-hmi
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

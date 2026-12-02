@@ -1,0 +1,10 @@
+#!/bin/sh
+set -e
+
+if [ "$1" = "purge" ] || [ "$1" = "remove" ]; then
+    systemctl daemon-reload
+    # Drop the passwordless sudo grant; leave the shared stom-pi account alone (owned by stom-pi-modhost)
+    rm -f /etc/sudoers.d/stom-pi-hmi
+fi
+
+ldconfig

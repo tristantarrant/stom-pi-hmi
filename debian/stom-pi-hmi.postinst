@@ -1,0 +1,48 @@
+#!/bin/sh
+set -e
+
+# Ensure the bundled engine library can be found at runtime
+ldconfig
+
+if [ "$1" = "configure" ]; then
+    # Create dedicated system user shared with stom-pi-modhost (idempotent, so install order doesn't matter)
+    if ! getent passwd stom-pi >/dev/null 2>&1; then
+        adduser --system --group --no-create-home \
+            --home /var/lib/stom-pi --shell /usr/sbin/nologin \
+            stom-pi
+    fi
+    # Groups needed by the service: render/input for Flutter-Pi (DRM), audio/video/gpio as per modhost
+    usermod -aG audio,video,render,input,gpio stom-pi 2>/dev/null || true
+
+    # Migrate data from pre-rename installs to the shared stom-pi tree. Idempotent; mv preserves ownership
+    # (the legacy modhost account was already renamed to stom-pi by stom-pi-modhost).
+    for src in /var/lib/rustyfoot /var/cache/rustyfoot; do
+        [ -d "$src" ] || continue
+        dst="$(dirname "$src")/stom-pi"
+        mkdir -p "$dst"
+        for item in "$src"/.* "$src"/*; do
+            case "${item##*/}" in .|..) continue;; esac
+            [ -e "$item" ] || continue
+            if [ ! -e "$dst/${item##*/}" ]; then
+                mv -- "$item" "$dst/"
+            fi
+        done
+        rmdir "$src" 2>/dev/null || true
+    done
+
+    # Migration from pre-rename packages (rustyfoot-hmi): drop any leftover unit file / enablement link
+    rm -f /usr/lib/systemd/system/rustyfoot-hmi.service \
+          /lib/systemd/system/rustyfoot-hmi.service \
+          /etc/systemd/system/multi-user.target.wants/rustyfoot-hmi.service
+
+    # Validate the sudoers drop-in before starting a service that relies on it;
+    # an invalid file would break sudo for every account on this system.
+    if command -v visudo >/dev/null 2>&1 && ! visudo -cf /etc/sudoers.d/stom-pi-hmi >/dev/null; then
+        echo "stom-pi-hmi: invalid /etc/sudoers.d/stom-pi-hmi, aborting" >&2
+        exit 1
+    fi
+
+    systemctl daemon-reload
+    systemctl enable stom-pi-hmi.service
+    systemctl start stom-pi-hmi.service || true
+fi
