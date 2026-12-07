@@ -202,6 +202,34 @@ Two host behaviours the UI accounts for:
   that saves `banks.json`. The UI shows the new order immediately; a reboot
   right after a reorder loses it.
 
+## MIDI program changes
+- **Pedalboard PC**: mod-ui loads the board, then sends `pchng <0-based index>`
+  (it never depends on a descriptor flag). `main.dart` forwards it to the
+  pedalboard view with an incrementing `pedalboardChangeSerial`, so the page
+  changes even when the index equals the one the parent already had (which
+  happens after a local swipe; `onPageChanged` feeds swipes back to the parent
+  so its index is accurate). If the index is beyond the loaded list, the view
+  re-requests the bank.
+- **Snapshot PC**: the host does **not** send anything to the HMI by default;
+  the only notification is `sn <index> <name>` from
+  `midi_program_change`/`hmi_load_bank_pedalboard`, gated by the descriptor's
+  `hmi_set_ss_name`. `hmi_set_pb_name` additionally makes mod-ui send `pn`
+  after pedalboard loads (and is required for the `pn`→`sn` load chain).
+  Both flags are on in `stom-pi/etc/mod-hardware-descriptor.json`; the
+  `stom-pi-ui` package must be reinstalled for the installed descriptor to
+  change. Without `hmi_set_ss_name` a snapshot program change is silent to the
+  HMI and the app cannot detect it (there is no query command).
+- The app stores the `sn` index in `HMIServer` (`_currentSnapshotIndex`) and
+  re-emits the snapshot list, so a later `ssg` reply lands on the right entry.
+- `lib/appliance.dart` logs the effective setup at startup and on `boot`: the
+  descriptor path and its `hmi_set_ss_name`/`hmi_set_pb_name` flags, plus the
+  MIDI program-change channels from the active `profileN.json`. If a snapshot
+  channel is configured while `hmi_set_ss_name` is off, it logs a warning that
+  the HMI cannot see snapshot changes. Check `journalctl -u stom-pi-hmi` when
+  MIDI behaves unexpectedly.
+- The descriptor is installed by **`stom-pi-ui`**, not by the HMI package;
+  installing a new `stom-pi-hmi` deb alone never changes it.
+
 ## State resync after edits
 The app reads boards from disk, so after mod-ui has written a board the model is
 stale. `PedalboardsWidget.resync()` rescans, re-applies the host's ordering with
@@ -281,6 +309,15 @@ make distclean  # clean + drop the debian staging trees and dpkg scratch
 bundle by hand because `dpkg-buildpackage` builds for the host architecture and
 `debian/control` pins the Pi package to arm64; it derives the control file from
 the `Package: stom-pi-hmi` stanza in `debian/control`, so both paths agree.
+
+The Pi package's maintainer scripts are copied **verbatim** by that script (it
+does not run debhelper), so they must stay self-contained — do not add
+`#DEBHELPER#` markers. `postinst` enables the unit with `deb-systemd-helper`
+(works in image builds) and, when `$2` is set (an upgrade), restarts
+`stom-pi-hmi.service`; a fresh install only starts it. Without the restart the
+old Flutter bundle keeps running, because `systemctl start` on an active unit is
+a no-op. `prerm` only stops the service on remove/deconfigure, so an upgrade
+restarts once the new files are in place.
 If a desktop build fails in CMake with "file INSTALL cannot find
 build/native_assets/linux", the build tree is stale after a Flutter upgrade:
 `make clean` first.
@@ -311,6 +348,19 @@ mod-ui runs as systemd service `mod-ui.service`. Config in `/home/pi/src/mod-ui/
 ssh pi@tatooine "sudo systemctl restart mod-ui"  # Restart mod-ui
 ssh pi@tatooine "journalctl -u mod-ui -f"        # Check mod-ui logs
 ```
+
+## Logging / diagnostics
+- `_setupLogging()` writes every record to **stdout** (journald:
+  `journalctl -u stom-pi-hmi -f`) as `[timestamp] LEVEL Logger: message`, and
+  also to `dart:developer` for DevTools. The old setup only used
+  `dart:developer`, which is invisible on flutter-pi.
+- `HMIServer` logs the wire: `RX: <line>` for every message from mod-ui (the
+  high-rate tuner `ts` stream is FINE unless tracing), `TX: <line>` only with
+  tracing. Set `Environment=MOD_HMI_TRACE=1` via `systemctl edit stom-pi-hmi`
+  to see both directions and `ts`.
+- Startup logs the build, the hardware descriptor flags and the MIDI
+  program-change channels from the active profile (`lib/appliance.dart`). A
+  snapshot channel with `hmi_set_ss_name` off produces an explicit warning.
 
 ## Notes
 

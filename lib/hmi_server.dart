@@ -338,33 +338,104 @@ class HMIServer {
   Future<void> get ready => _ready.future;
 
   /// The bound port (with `port: 0` the OS picks one).
-  int get port => serverSocket.port;
+  int get port => _serverSocket!.port;
 
   /// Whether a host (mod-ui) is currently connected.
   bool get connected => _clients.isNotEmpty;
 
-  final Completer<void> _ready = Completer<void>();
+  /// Full wire trace (every RX/TX line, including tuner telemetry and replies)
+  /// when the service runs with `MOD_HMI_TRACE=1`. Without it, every command
+  /// and reply is logged at INFO except the high-rate `ts` stream.
+  bool get _traceWire => Platform.environment['MOD_HMI_TRACE'] == '1';
 
-  HMIServer.init({int port = 9898}) {
-    ServerSocket.bind(InternetAddress.anyIPv4, port).then((value) {
-      serverSocket = value;
-      log.info("Server is running at <${serverSocket.address.toString()}:${serverSocket.port}>");
-      serverSocket.listen(
-        (client) {
-          handleNewClient(client);
-        },
+  void _logRx(String message) {
+    if (_traceWire || !message.startsWith('${HMIProtocol.CMD_TUNER} ')) {
+      log.info('RX: $message');
+    } else {
+      log.fine('RX: $message');
+    }
+  }
+
+  void _logTx(String message) {
+    if (_traceWire) {
+      log.info('TX: $message');
+    } else {
+      log.fine('TX: $message');
+    }
+  }
+
+  final Completer<void> _ready = Completer<void>();
+  ServerSocket? _serverSocket;
+  final List<ServerSocket> _serverSockets = [];
+  bool _disposed = false;
+  bool _everConnected = false;
+  Timer? _connectionHintTimer;
+
+  /// Listen on [port] (the packaged default) and, unless disabled, also on
+  /// mod-ui's built-in TCP default (5000). The host is configured with
+  /// `MOD_HMI_TCP_PORT`; when that variable is missing mod-ui dials 5000 and the
+  /// HMI would otherwise never see it.
+  HMIServer.init({int port = 9898, List<int> alsoListen = const [5000]}) {
+    _bind(port);
+    for (final other in alsoListen) {
+      if (other != port) _bind(other, required: false);
+    }
+
+    // Port 0 is the test/ephemeral bind; a pending hint timer would trip the
+    // widget-test timer check before teardown cancels it.
+    if (port != 0) {
+      _connectionHintTimer = Timer(const Duration(seconds: 10), () {
+        if (_disposed || _everConnected) return;
+        log.warning('No host has connected to the HMI yet. Check the mod-ui '
+            'environment: MOD_HMI_TRANSPORT must be "tcp" and MOD_HMI_TCP_PORT '
+            'must match a listening port (this app listens on '
+            '${[port, ...alsoListen].join(' and ')}; mod-ui defaults to 5000).');
+      });
+    }
+  }
+
+  /// Bind the HMI socket, retrying if the port is still held by a previous
+  /// instance. Without the retry (and the log) the app would keep running deaf,
+  /// showing its disk fallback while mod-ui's messages go nowhere.
+  Future<void> _bind(int port, {bool required = true}) async {
+    if (_disposed) return;
+
+    try {
+      final socket = await ServerSocket.bind(InternetAddress.anyIPv4, port);
+      if (_disposed) {
+        await socket.close();
+        return;
+      }
+
+      _serverSockets.add(socket);
+      if (required) _serverSocket = socket;
+      log.info("Server is running at <${socket.address}:${socket.port}>"
+          '${required ? '' : ' (also listening for the mod-ui default port)'}');
+      socket.listen(
+        handleNewClient,
         onDone: () {
-          serverSocket.close();
-          log.info("Server closed.");
+          socket.close();
+          _serverSockets.remove(socket);
+          log.info("Server closed on port $port.");
         },
       );
-      if (!_ready.isCompleted) _ready.complete();
-    });
+      if (required && !_ready.isCompleted) _ready.complete();
+    } catch (e) {
+      if (required) {
+        log.severe("Could not bind HMI port $port: $e; retrying in 2s");
+        if (_disposed) return;
+        Timer(const Duration(seconds: 2), () => _bind(port));
+      } else {
+        // Another service owns the fallback port; the configured one is enough.
+        log.warning("Could not bind the optional HMI port $port: $e");
+      }
+    }
   }
 
   void handleNewClient(Socket client) {
     final clientAddress = "${client.remoteAddress}:${client.remotePort}";
     log.info("<$clientAddress> connected.");
+    _everConnected = true;
     _clients.add(client);
     _buffers[client] = [];
     // anything queued before the (re)connect is stale
@@ -446,7 +517,7 @@ class HMIServer {
   };
 
   void _handleMessage(Socket client, String message) {
-    log.info("Received: $message");
+    _logRx(message);
 
     final parts = message.split(' ');
     if (parts.isEmpty || parts.first.isEmpty) return;
@@ -1032,6 +1103,14 @@ class HMIServer {
     }
 
     _sendResponse(client, 0);
+
+    if (index != null) {
+      // `sn` is sent once a load has finished, so this is the right moment to
+      // refresh the list (a fetch issued right after `pb` can still see the
+      // previous board's snapshots). Answer `sn` first so the host's queue is
+      // not waiting on us while it serves the listing.
+      getSnapshots();
+    }
   }
 
   void _handleTuner(Socket client, List<String> args) {
@@ -1168,7 +1247,7 @@ class HMIServer {
   /// names in `ssa`) must be UTF-8 on the wire, not Dart's UTF-16 code units.
   void _writeLine(Socket client, String message) {
     client.add(utf8.encode('$message\x00'));
-    log.fine("Sent: $message");
+    _logTx(message);
   }
 
   void _sendResponse(Socket client, int status, [String? data]) {
@@ -1188,7 +1267,7 @@ class HMIServer {
     for (final client in _clients) {
       client.add(utf8.encode('$command\x00'));
     }
-    log.fine("Broadcast: $command");
+    _logTx(command);
   }
 
   /// Set the current bank ID for pedalboard operations
@@ -1502,7 +1581,9 @@ class HMIServer {
   }
 
   void dispose() {
+    _disposed = true;
     _pendingTimer?.cancel();
+    _connectionHintTimer?.cancel();
     _bankListController.close();
     _pedalboardChangeController.close();
     _pedalboardLoadController.close();
@@ -1519,7 +1600,11 @@ class HMIServer {
     for (final client in _clients) {
       client.close();
     }
-    serverSocket.close();
+    for (final socket in _serverSockets) {
+      socket.close();
+    }
+    _serverSockets.clear();
+    _serverSocket = null;
   }
 }
 

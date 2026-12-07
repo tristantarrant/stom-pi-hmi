@@ -77,7 +77,7 @@ void main() {
   }
 
   setUp(() async {
-    hmi = HMIServer.init(port: 0);
+    hmi = HMIServer.init(port: 0, alsoListen: const []);
     await hmi.ready;
   });
 
@@ -490,6 +490,45 @@ void main() {
         wire.send(command);
         expect(await wire.next(), '${HMIProtocol.CMD_RESPONSE} 0', reason: command);
       }
+    });
+
+    test('pchng emits the pedalboard index', () async {
+      final wire = await connect();
+      expect(await wire.next(), HMIProtocol.CMD_TUNER_OFF);
+      wire.reply();
+
+      final events = <PedalboardChangeEvent>[];
+      final sub = hmi.onPedalboardChange.listen(events.add);
+
+      wire.send('${HMIProtocol.CMD_PEDALBOARD_CHANGE} 2');
+      expect(await wire.next(), '${HMIProtocol.CMD_RESPONSE} 0');
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      expect(events, hasLength(1));
+      expect(events.single.index, 2);
+
+      await sub.cancel();
+    });
+
+    test('sn tracks the current snapshot and emits', () async {
+      final wire = await connect();
+      expect(await wire.next(), HMIProtocol.CMD_TUNER_OFF);
+      wire.reply();
+
+      final events = <SnapshotsEvent>[];
+      final sub = hmi.onSnapshots.listen(events.add);
+
+      wire.send('${HMIProtocol.CMD_SNAPSHOT_NAME_SET} 1 "VERSE"');
+      expect(await wire.next(), '${HMIProtocol.CMD_RESPONSE} 0');
+      // The handler then refreshes the list (the load has finished at this point).
+      expect(await wire.next(), '${HMIProtocol.CMD_SNAPSHOTS} 4 0');
+      wire.reply(0, '0 0 0');
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      expect(events, isNotEmpty);
+      expect(events.last.currentIndex, 1);
+
+      await sub.cancel();
     });
 
     test('an unknown command gets the firmware error text', () async {

@@ -6,7 +6,7 @@ import 'package:stom_pi_hmi/hmi_server.dart';
 
 void main() {
   testWidgets('only editable banks get an actions menu', (tester) async {
-    final hmi = HMIServer.init(port: 0);
+    final hmi = HMIServer.init(port: 0, alsoListen: const []);
     await hmi.ready;
     addTearDown(hmi.dispose);
 

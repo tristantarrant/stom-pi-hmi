@@ -42,7 +42,23 @@ if [ "$1" = "configure" ]; then
         exit 1
     fi
 
-    systemctl daemon-reload
-    systemctl enable stom-pi-hmi.service
-    systemctl start stom-pi-hmi.service || true
+    # Enable the unit (works offline/in image builds too) and make sure the
+    # symlinks match the current unit file.
+    deb-systemd-helper unmask stom-pi-hmi.service >/dev/null 2>&1 || true
+    if deb-systemd-helper --quiet was-enabled stom-pi-hmi.service; then
+        deb-systemd-helper enable stom-pi-hmi.service >/dev/null 2>&1 || true
+    else
+        deb-systemd-helper update-state stom-pi-hmi.service >/dev/null 2>&1 || true
+    fi
+
+    if [ -z "${DPKG_ROOT:-}" ] && [ -d /run/systemd/system ]; then
+        systemctl --system daemon-reload >/dev/null || true
+        # On upgrade ($2 is the previously installed version) the old process
+        # is still running the old bundle; `start` would be a no-op, so restart.
+        if [ -n "${2:-}" ]; then
+            deb-systemd-invoke restart stom-pi-hmi.service >/dev/null || true
+        else
+            deb-systemd-invoke start stom-pi-hmi.service >/dev/null || true
+        fi
+    fi
 fi

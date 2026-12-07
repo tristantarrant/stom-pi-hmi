@@ -21,10 +21,20 @@ class PedalboardsWidget extends StatefulWidget {
   final int activePedalboardIndex;
   final PedalboardInfoCallback? onPedalboardInfo;
   final TransportChangeCallback? onTransportChanged;
+
+  /// Called when the user swipes to another pedalboard, so the parent's
+  /// [activePedalboardIndex] stays in sync with the host. Without this a later
+  /// `pchng` to that same index would look like "no change" and be swallowed.
+  final ValueChanged<int>? onPedalboardChanged;
+
+  /// Incremented by the parent for every `pchng`. The index alone is not
+  /// enough: after a local swipe the parent's index may already hold the value
+  /// the host announces, so the change would be lost.
+  final int pedalboardChangeSerial;
   final double? liveBpm;
   final int? liveBpb;
 
-  const PedalboardsWidget({super.key, this.hmiServer, this.bankId = 1, this.activePedalboardIndex = 0, this.onPedalboardInfo, this.onTransportChanged, this.liveBpm, this.liveBpb});
+  const PedalboardsWidget({super.key, this.hmiServer, this.bankId = 1, this.activePedalboardIndex = 0, this.onPedalboardInfo, this.onTransportChanged, this.onPedalboardChanged, this.pedalboardChangeSerial = 0, this.liveBpm, this.liveBpb});
 
   @override
   State<PedalboardsWidget> createState() => _PedalboardsWidgetState();
@@ -342,19 +352,36 @@ class _PedalboardsWidgetState extends State<PedalboardsWidget> {
     if (widget.bankId != oldWidget.bankId) {
       // Bank changed: ask the host for that bank's listing
       load();
-    } else if (widget.activePedalboardIndex != oldWidget.activePedalboardIndex) {
-      final targetIndex = widget.activePedalboardIndex;
-      if (targetIndex >= 0 && targetIndex < pedalboards.length && targetIndex != activePedalboard) {
-        setState(() {
-          activePedalboard = targetIndex;
-          _editMode = false;
-          _pedals = null;
-          _selectedPedal = null;
-          _snapshots = [];
-          _currentSnapshotIndex = -1;
-        });
-        _pageController?.jumpToPage(targetIndex);
-        widget.hmiServer?.getSnapshots();
+    } else {
+      final serialChanged =
+          widget.pedalboardChangeSerial != oldWidget.pedalboardChangeSerial;
+      final indexChanged =
+          widget.activePedalboardIndex != oldWidget.activePedalboardIndex;
+      // A local swipe updates the parent index and calls back; do not repeat
+      // the reset here. A `pchng` always acts, even for the current page.
+      if (serialChanged ||
+          (indexChanged && widget.activePedalboardIndex != activePedalboard)) {
+        final targetIndex = widget.activePedalboardIndex;
+        if (targetIndex >= 0 && targetIndex < pedalboards.length) {
+          log.info('Pedalboards: applying host index $targetIndex '
+              '(current $activePedalboard, ${pedalboards.length} listed)');
+          setState(() {
+            activePedalboard = targetIndex;
+            _editMode = false;
+            _pedals = null;
+            _selectedPedal = null;
+            _snapshots = [];
+            _currentSnapshotIndex = -1;
+          });
+          _pageController?.jumpToPage(targetIndex);
+          widget.hmiServer?.getSnapshots();
+        } else if (targetIndex >= pedalboards.length) {
+          // The host knows about a pedalboard this list does not (yet); ask for
+          // the bank again. `_setPedalboards` then opens the requested index.
+          log.warning('Pedalboards: host index $targetIndex is beyond the '
+              '${pedalboards.length} listed; reloading the bank');
+          load();
+        }
       }
     }
   }
@@ -1163,7 +1190,12 @@ class _PedalboardsWidgetState extends State<PedalboardsWidget> {
                 _currentSnapshotIndex = -1;
               });
               widget.hmiServer?.loadPedalboard(index, bankId: widget.bankId);
-              // Snapshot list will be refreshed when the host answers the ssg request
+              // Keep the parent's index current so a later `pchng` for this
+              // same board is not mistaken for "no change".
+              widget.onPedalboardChanged?.call(index);
+              // Fetch the new board's snapshots; the host also pushes `sn` for
+              // the (re)loaded snapshot when the descriptor enables it.
+              widget.hmiServer?.getSnapshots();
             }
           },
           itemBuilder: (context, index) => _buildPedalboardPage(index),

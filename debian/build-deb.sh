@@ -30,11 +30,27 @@ if [ ! -d "$BUILD_DIR" ]; then
     exit 1
 fi
 
+# Refuse to package a stale bundle: `make deb-pi` does not rebuild the Dart
+# code, and a bundle from before the latest lib/ change would install an old
+# HMI (which looks like a bug in the new package).
+if [ -f "$BUILD_DIR/app.so" ]; then
+    newer="$(find "$PROJECT_DIR/lib" "$PROJECT_DIR/assets" "$PROJECT_DIR/pubspec.yaml" \
+        -type f -newer "$BUILD_DIR/app.so" -print -quit 2>/dev/null || true)"
+    if [ -n "$newer" ]; then
+        echo "error: the flutter-pi bundle is older than $newer" >&2
+        echo "       run 'make pi' before 'make deb-pi'" >&2
+        exit 1
+    fi
+fi
+
 echo "Staging $PKG ${VERSION} (${ARCH})..."
 rm -rf "$STAGE_DIR"
 install -d "$STAGE_DIR/DEBIAN"
 
 # --- maintainer scripts -------------------------------------------------------
+# Copied verbatim: this path does not run debhelper, so the scripts must be
+# self-contained (no #DEBHELPER# markers). The postinst enables/starts the unit
+# and restarts it on upgrade.
 for script in postinst prerm postrm; do
     install -D -m 755 "$SCRIPT_DIR/${PKG}.${script}" "$STAGE_DIR/DEBIAN/${script}"
 done

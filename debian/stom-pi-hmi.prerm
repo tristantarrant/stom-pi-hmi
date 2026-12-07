@@ -1,7 +1,12 @@
 #!/bin/sh
 set -e
 
+# On upgrade the postinst restarts the service after the new files are in place
+# (so the agent picks up the new bundle); only stop it when the package goes
+# away. Leave the enablement state alone (purge clears it), so reinstalling
+# starts it again.
 if [ "$1" = "remove" ] || [ "$1" = "deconfigure" ]; then
-    systemctl stop stom-pi-hmi.service || true
-    systemctl disable stom-pi-hmi.service || true
+    if [ -z "${DPKG_ROOT:-}" ] && [ -d /run/systemd/system ]; then
+        deb-systemd-invoke stop stom-pi-hmi.service >/dev/null 2>&1 || true
+    fi
 fi

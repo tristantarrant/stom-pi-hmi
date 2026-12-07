@@ -10,6 +10,7 @@ import 'package:stom_pi_hmi/bypass.dart';
 import 'package:stom_pi_hmi/gpio_client.dart';
 import 'package:stom_pi_hmi/hmi_protocol.dart';
 import 'package:stom_pi_hmi/hmi_server.dart';
+import 'package:stom_pi_hmi/appliance.dart';
 import 'package:stom_pi_hmi/midi_settings.dart';
 import 'package:stom_pi_hmi/pedalboards.dart';
 import 'package:stom_pi_hmi/profiles.dart';
@@ -25,6 +26,8 @@ final log = Logger(appName);
 
 void main() {
   _setupLogging();
+  log.info('Stom-Pi HMI starting (build $gitCommit)');
+  logApplianceDiagnostics();
   runApp(const UI());
 }
 
@@ -35,6 +38,16 @@ void _setupLogging() {
   Logger.root.onRecord.listen((record) {
     // Skip noisy loggers
     if (record.loggerName == "term") return;
+
+    final line = '[${record.time.toIso8601String()}] '
+        '${record.level.name.padRight(7)} '
+        '${record.loggerName}: ${record.message}';
+
+    // journald/systemd captures stdout; without this the logging package only
+    // went to dart:developer, which is invisible on flutter-pi.
+    stdout.writeln(line);
+    if (record.error != null) stdout.writeln('  error: ${record.error}');
+    if (record.stackTrace != null) stdout.writeln(record.stackTrace);
 
     // Map logging levels to severity for dart:developer
     final int level;
@@ -122,6 +135,10 @@ class _PiEdeUIState extends State<PiEdeUI> {
 
   // Active pedalboard index from HMI events
   int _activePedalboardIndex = 0;
+
+  /// Bumped on every `pchng`, so the pedalboard view reacts even when the
+  /// announced index equals its current one (after a local swipe).
+  int _pedalboardChangeSerial = 0;
 
   // Transport state (synced from HMI menu item events)
   double _bpm = 120.0;
@@ -217,6 +234,7 @@ class _PiEdeUIState extends State<PiEdeUI> {
       _closeDrawerIfOpen();
       setState(() {
         _activePedalboardIndex = event.index;
+        _pedalboardChangeSerial++;
         _selectedWidget = 0;
         _title = 'Pedalboards';
       });
@@ -247,6 +265,12 @@ class _PiEdeUIState extends State<PiEdeUI> {
             break;
         }
       });
+    });
+
+    hmiServer.onBoot.listen((event) {
+      // The boot payload carries the active profile, whose program-change
+      // channels decide which MIDI path the user is relying on.
+      logApplianceDiagnostics(profileIndex: event.profileIndex);
     });
   }
 
@@ -419,8 +443,15 @@ class _PiEdeUIState extends State<PiEdeUI> {
           hmiServer: hmiServer,
           bankId: _currentBankId,
           activePedalboardIndex: _activePedalboardIndex,
+          pedalboardChangeSerial: _pedalboardChangeSerial,
           liveBpm: _bpm,
           liveBpb: _bpb,
+          onPedalboardChanged: (index) {
+            if (index == _activePedalboardIndex) return;
+            setState(() {
+              _activePedalboardIndex = index;
+            });
+          },
           onPedalboardInfo: (name, bpm, bpb) {
             setState(() {
               _bpm = bpm;
