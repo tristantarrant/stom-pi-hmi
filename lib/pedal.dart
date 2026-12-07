@@ -131,6 +131,12 @@ class Pedal {
   final Map<String, double> portValues;
   final Map<String, String> fileValues;
 
+  /// Canvas placement (`ingen:canvasX`/`canvasY`) and the user-set block label
+  /// (`pedal:instanceLabel`) from the board TTL, used by the editor.
+  final double canvasX;
+  final double canvasY;
+  final String? instanceLabel;
+
   // Plugin metadata (loaded from LV2 bundle)
   String? label;
   String? brand;
@@ -146,6 +152,9 @@ class Pedal {
     required this.enabled,
     Map<String, double>? portValues,
     Map<String, String>? fileValues,
+    this.canvasX = 0.0,
+    this.canvasY = 0.0,
+    this.instanceLabel,
   }) : portValues = portValues ?? {},
        fileValues = fileValues ?? {};
 
@@ -298,6 +307,51 @@ class LV2PluginCache {
     }
 
     return info;
+  }
+
+  /// Every plugin known to the index, for a plugin picker.
+  ///
+  /// Bundles that are not cached yet are parsed in one background isolate, so
+  /// opening the picker does not block the UI. Results are sorted by label.
+  Future<List<LV2PluginInfo>> listPlugins() async {
+    if (!_indexBuilt) await _buildIndex();
+
+    final missing = <String, String>{
+      for (final entry in _uriIndex.entries)
+        if (!_cache.containsKey(entry.key)) entry.key: entry.value,
+    };
+
+    if (missing.isNotEmpty) {
+      final loaded = await Isolate.run(() {
+        final result = <String, LV2PluginInfo>{};
+        for (final entry in missing.entries) {
+          final info = _loadPluginSync(entry.key, entry.value);
+          if (info != null) result[entry.key] = info;
+        }
+        return result;
+      });
+      _cache.addAll(loaded);
+      if (loaded.isNotEmpty) _saveCacheAsync();
+    }
+
+    final plugins = _cache.values.toList();
+    plugins.sort((a, b) => (a.label ?? a.uri)
+        .toLowerCase()
+        .compareTo((b.label ?? b.uri).toLowerCase()));
+    return plugins;
+  }
+
+  /// Plugins whose label, brand or URI contains [query] (case-insensitive).
+  Future<List<LV2PluginInfo>> searchPlugins(String query) async {
+    final all = await listPlugins();
+    final q = query.trim().toLowerCase();
+    if (q.isEmpty) return all;
+    return all
+        .where((plugin) =>
+            (plugin.label ?? '').toLowerCase().contains(q) ||
+            (plugin.brand ?? '').toLowerCase().contains(q) ||
+            plugin.uri.toLowerCase().contains(q))
+        .toList();
   }
 
   /// Build URI -> bundle path index (fast, only reads manifest.ttl)

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:logging/logging.dart';
@@ -44,12 +45,6 @@ List<String> tokenizeHmi(String payload) {
   return tokens;
 }
 
-/// Event emitted when a bank change command is received
-class BankChangeEvent {
-  final int bankId;
-  BankChangeEvent(this.bankId);
-}
-
 /// A bank as announced by mod-ui's `b` listing.
 class BankEntry {
   final int id;
@@ -70,10 +65,21 @@ class BankListEvent {
 
 /// One pedalboard slot of a bank, as indexed by mod-ui.
 class PedalboardEntry {
+  /// The index as announced by the host. With factory banks this is the 0-based
+  /// position; without them mod-ui prints `position + pedalboard_index_offset`
+  /// (1-based), so do not use this to address `pb`/`br`/`pbd`/`ba`.
   final int index;
+
+  /// 0-based position of the entry inside its bank. This is what mod-ui's
+  /// handlers index with (`pb`, `br`, `pbd`, `ba`), regardless of the offset
+  /// used in the listing.
+  final int position;
+
   final String title;
   final int flags;
-  PedalboardEntry(this.index, this.title, this.flags);
+
+  PedalboardEntry(this.index, this.title, this.flags, {int? position})
+      : position = position ?? index;
 }
 
 /// Event emitted with a window (or the full accumulated list) of pedalboards.
@@ -131,6 +137,15 @@ class TunerEvent {
   bool get isValid => note != '?';
 }
 
+/// Event emitted when the host announces the tuner input / reference
+/// frequency (`ti` / `tr`, sent at boot when the descriptor asks for it).
+class TunerSettingsEvent {
+  final int input;
+  final int refFreq;
+
+  TunerSettingsEvent(this.input, this.refFreq);
+}
+
 /// Snapshot data
 class Snapshot {
   final int index;
@@ -164,6 +179,26 @@ class FileParamEvent {
   FileParamEvent(this.instance, this.paramUri, this.path);
 }
 
+/// The `r <status> [data]` reply to one command.
+class HmiReply {
+  final int status;
+  final String data;
+
+  const HmiReply(this.status, this.data);
+
+  /// `true` when mod-ui accepted the command (`r 0 …`).
+  bool get ok => status >= 0;
+
+  /// No host was connected when the command was queued.
+  static const notConnected = HmiReply(-100, '');
+
+  /// The connection dropped or the reply timed out.
+  static const lost = HmiReply(-101, '');
+
+  @override
+  String toString() => 'HmiReply($status${data.isEmpty ? '' : ' $data'})';
+}
+
 /// A command mod-ui has to answer with `r <status> [data]`.
 class _PendingRequest {
   final String command;
@@ -171,7 +206,17 @@ class _PendingRequest {
   final int index;
   final int bank;
 
-  _PendingRequest(this.command, {this.props = 0, this.index = 0, this.bank = 0});
+  /// Completed when the reply arrives; null for fire-and-forget sends.
+  final Completer<HmiReply>? reply;
+
+  /// Whether the reply feeds the push listing accumulators (`getBanks`,
+  /// `getPedalboards`, `getSnapshots`). Direct calls such as
+  /// [HMIServer.listPedalboards] parse the reply themselves and must not also
+  /// be treated as a windowed listing.
+  bool feedListing = false;
+
+  _PendingRequest(this.command,
+      {this.props = 0, this.index = 0, this.bank = 0, this.reply});
 }
 
 class HMIServer {
@@ -193,6 +238,35 @@ class HMIServer {
   /// Index of the snapshot the host is on; only announced by `sn`.
   int _currentSnapshotIndex = -1;
 
+  /// Whether the tuner screen wants the host's tuner plugin (`tn`).
+  ///
+  /// `tn` makes mod-ui add a tuner instance to the audio host, wire it to the
+  /// selected input and start streaming `ts`; `tf` removes it again (and
+  /// unmutes the outputs when the tuner-mute setting is on). That host state
+  /// outlives an HMI reconnect — and a crash of this app — so the desired
+  /// state is reconciled on every connect instead of relying on the widget's
+  /// initState/dispose alone. A fresh app assumes the host may still have a
+  /// tuner from a previous run and asks for it to be removed.
+  bool _tunerWanted = false;
+  bool _tunerNeedsOff = true;
+
+  /// Tuner settings as last announced by the host (`ti`/`tr`) or set here.
+  /// 427..453 Hz is the firmware's menu range and the gxtuner REFFREQ range.
+  static const int tunerRefFreqMin = 427;
+  static const int tunerRefFreqMax = 453;
+  int _tunerInput = 1;
+  int _tunerRefFreq = 440;
+  int get tunerInput => _tunerInput;
+  int get tunerRefFreq => _tunerRefFreq;
+
+  /// Tuner mute preference (menu item 2 / `boot`), and the settings changes
+  /// made while no host was connected so they can be replayed on connect.
+  bool _tunerMute = false;
+  bool _tunerInputNeedsSync = false;
+  bool _tunerRefNeedsSync = false;
+  bool _tunerMuteNeedsSync = false;
+  bool get tunerMute => _tunerMute;
+
   /// Last snapshot list handed to the UI (kept across `sn` notifications).
   List<Snapshot> _snapshots = [];
 
@@ -203,7 +277,6 @@ class HMIServer {
   int _pedalboardAccBank = 0;
 
   // Stream controllers for events
-  final _bankChangeController = StreamController<BankChangeEvent>.broadcast();
   final _pedalboardChangeController = StreamController<PedalboardChangeEvent>.broadcast();
   final _pedalboardLoadController = StreamController<PedalboardLoadEvent>.broadcast();
   final _pedalboardListController = StreamController<PedalboardListEvent>.broadcast();
@@ -211,15 +284,12 @@ class HMIServer {
   final _bankListController = StreamController<BankListEvent>.broadcast();
   final _bootController = StreamController<BootEvent>.broadcast();
   final _tunerController = StreamController<TunerEvent>.broadcast();
+  final _tunerSettingsController = StreamController<TunerSettingsEvent>.broadcast();
   final _snapshotsController = StreamController<SnapshotsEvent>.broadcast();
   final _menuItemController = StreamController<MenuItemEvent>.broadcast();
   final _fileParamController = StreamController<FileParamEvent>.broadcast();
   final _pedalboardClearController = StreamController<void>.broadcast();
-  final _pedalboardReloadController = StreamController<void>.broadcast();
   final _connectController = StreamController<void>.broadcast();
-
-  /// Stream of bank change events
-  Stream<BankChangeEvent> get onBankChange => _bankChangeController.stream;
 
   /// Stream of bank listings (response to [getBanks])
   Stream<BankListEvent> get onBankList => _bankListController.stream;
@@ -239,11 +309,11 @@ class HMIServer {
   /// Stream of boot notifications
   Stream<BootEvent> get onBoot => _bootController.stream;
 
-  /// Stream of pedalboard list reload events
-  Stream<void> get onPedalboardReload => _pedalboardReloadController.stream;
-
   /// Stream of tuner events
   Stream<TunerEvent> get onTuner => _tunerController.stream;
+
+  /// Stream of tuner input / reference-frequency announcements (`ti`/`tr`)
+  Stream<TunerSettingsEvent> get onTunerSettings => _tunerSettingsController.stream;
 
   /// Stream of snapshots events
   Stream<SnapshotsEvent> get onSnapshots => _snapshotsController.stream;
@@ -264,6 +334,17 @@ class HMIServer {
   /// again here.
   Stream<void> get onConnected => _connectController.stream;
 
+  /// Completes once the socket is bound; [port] is valid afterwards.
+  Future<void> get ready => _ready.future;
+
+  /// The bound port (with `port: 0` the OS picks one).
+  int get port => serverSocket.port;
+
+  /// Whether a host (mod-ui) is currently connected.
+  bool get connected => _clients.isNotEmpty;
+
+  final Completer<void> _ready = Completer<void>();
+
   HMIServer.init({int port = 9898}) {
     ServerSocket.bind(InternetAddress.anyIPv4, port).then((value) {
       serverSocket = value;
@@ -277,6 +358,7 @@ class HMIServer {
           log.info("Server closed.");
         },
       );
+      if (!_ready.isCompleted) _ready.complete();
     });
   }
 
@@ -287,6 +369,7 @@ class HMIServer {
     _buffers[client] = [];
     // anything queued before the (re)connect is stale
     _clearPending();
+    _reconcileTuner();
     _connectController.add(null);
 
     client.listen(
@@ -325,21 +408,57 @@ class HMIServer {
       final messageBytes = buffer.sublist(0, nullIndex);
       buffer.removeRange(0, nullIndex + 1);
 
-      final message = String.fromCharCodes(messageBytes).trim();
+      final message = utf8.decode(messageBytes, allowMalformed: true).trim();
       if (message.isNotEmpty) {
         _handleMessage(client, message);
       }
     }
   }
 
+  /// Host→HMI commands the Dwarf firmware implements that this touchscreen app
+  /// has no use for, so it just acknowledges them.
+  ///
+  /// The firmware answers all of these with `r 0` (`protocol_init` registers
+  /// them and each callback ends in `protocol_send_response(CMD_RESPONSE, 0)`);
+  /// answering anything else — the previous `r -1` — makes mod-ui's
+  /// one-message-in-flight queue report the action as failed and log an error.
+  ///
+  /// `l` (LED), `displ_bright`, `glcd_*` need the Dwarf's segment LCD and
+  /// LEDs; `a`/`d`/`s`/`g`/`pa` need addressable knobs/footswitches (this app
+  /// drives plugin parameters by name with `cps` instead); `restore`,
+  /// `reset_eeprom` and `screenshot` are maintenance actions from the web UI,
+  /// and the last one additionally expects the device to stream display
+  /// segments back, which a Flutter surface cannot provide.
+  static const Set<String> _acknowledgeOnly = {
+    HMIProtocol.CMD_LED,
+    HMIProtocol.CMD_DISP_BRIGHTNESS,
+    HMIProtocol.CMD_GLCD_TEXT,
+    HMIProtocol.CMD_GLCD_DIALOG,
+    HMIProtocol.CMD_GLCD_DRAW,
+    HMIProtocol.CMD_CONTROL_ADD,
+    HMIProtocol.CMD_CONTROL_REMOVE,
+    HMIProtocol.CMD_CONTROL_SET,
+    HMIProtocol.CMD_CONTROL_GET,
+    HMIProtocol.CMD_DWARF_PAGES_AVAILABLE,
+    HMIProtocol.CMD_RESTORE,
+    HMIProtocol.CMD_RESET_EEPROM,
+    HMIProtocol.CMD_SCREENSHOT,
+  };
+
   void _handleMessage(Socket client, String message) {
     log.info("Received: $message");
 
     final parts = message.split(' ');
-    if (parts.isEmpty) return;
+    if (parts.isEmpty || parts.first.isEmpty) return;
 
     final command = parts[0];
     final args = parts.sublist(1);
+
+    if (_acknowledgeOnly.contains(command)) {
+      log.fine("Acknowledging unused command: $message");
+      _sendResponse(client, 0);
+      return;
+    }
 
     switch (command) {
       case HMIProtocol.CMD_RESPONSE:
@@ -348,6 +467,11 @@ class HMIServer {
 
       case HMIProtocol.CMD_PING:
         _sendResponse(client, 0);
+        break;
+
+      case HMIProtocol.CMD_SAY:
+        // The reference echoes the message straight back (`cb_say`).
+        _sendRaw(client, args.join(' '));
         break;
 
       case HMIProtocol.CMD_GUI_CONNECTED:
@@ -366,18 +490,8 @@ class HMIServer {
         _sendResponse(client, 0);
         break;
 
-      case HMIProtocol.CMD_BANK_CHANGE:
-        _handleBankChange(client, args);
-        break;
-
       case HMIProtocol.CMD_PEDALBOARD_CHANGE:
         _handlePedalboardChange(client, args);
-        break;
-
-      case HMIProtocol.CMD_PEDALBOARD_RELOAD_LIST:
-        log.info("Pedalboard list reload requested");
-        _pedalboardReloadController.add(null);
-        _sendResponse(client, 0);
         break;
 
       case HMIProtocol.CMD_PEDALBOARD_LOAD:
@@ -390,6 +504,14 @@ class HMIServer {
 
       case HMIProtocol.CMD_TUNER:
         _handleTuner(client, args);
+        break;
+
+      case HMIProtocol.CMD_TUNER_INPUT:
+        _handleTunerInput(client, args);
+        break;
+
+      case HMIProtocol.CMD_TUNER_REF_FREQ:
+        _handleTunerRefFreq(client, args);
         break;
 
       case HMIProtocol.CMD_SNAPSHOTS:
@@ -417,50 +539,104 @@ class HMIServer {
         break;
 
       default:
+        // The firmware's protocol_parse answers an unregistered command with
+        // the plain text "not found" (RESP_ERR_COMMAND_NOT_FOUND), which
+        // mod-ui's Protocol class recognises as a response.
         log.warning("Unknown command: $command");
-        _sendResponse(client, -1);
+        _sendRaw(client, 'not found');
     }
   }
 
   // ============ Outgoing command plumbing ============
 
   /// Send a command and remember that mod-ui owes us exactly one `r` reply.
-  void _send(String command) {
+  ///
+  /// Returns whether the command went out; a command queued while no host is
+  /// connected is dropped (the caller may need to flush it on the next
+  /// connection, as the tuner does).
+  bool _send(String command) {
     if (_clients.isEmpty) {
       log.fine("Not connected, dropping: $command");
-      return;
+      return false;
     }
-    _pending.add(_PendingRequest(command.split(' ').first));
-    _armPendingTimeout();
+    _enqueue(_PendingRequest(command.split(' ').first));
     broadcast(command);
+    return true;
+  }
+
+  /// Send a command and wait for its `r` reply.
+  ///
+  /// Used where the caller must know the host finished (e.g. a pedalboard save,
+  /// after which the on-disk TTL can be re-read) rather than just fire and
+  /// forget. The future always completes: with [HmiReply.notConnected],
+  /// [HmiReply.lost] (socket dropped / timeout), or the actual reply.
+  Future<HmiReply> _request(String command) {
+    if (_clients.isEmpty) {
+      log.fine("Not connected, dropping: $command");
+      return Future.value(HmiReply.notConnected);
+    }
+    final completer = Completer<HmiReply>();
+    _enqueue(_PendingRequest(command.split(' ').first, reply: completer));
+    broadcast(command);
+    return completer.future;
+  }
+
+  void _enqueue(_PendingRequest request) {
+    _pending.add(request);
+    _armPendingTimeout();
+  }
+
+  /// Re-apply the tuner's desired state after a (re)connect.
+  ///
+  /// A socket reconnect means mod-ui restarted (or is finally up). Its host
+  /// state for the tuner may be gone, so an open tuner screen must ask for
+  /// `tn` again or it would never receive another `ts`. Conversely a `tf`
+  /// that could not be delivered must be replayed so the audio outputs do not
+  /// stay muted, and the same goes for input/reference/mute changes made while
+  /// no host was connected.
+  void _reconcileTuner() {
+    if (_tunerInputNeedsSync) {
+      log.info("Reconnected, re-applying tuner input $_tunerInput");
+      _tunerInputNeedsSync = !_send('${HMIProtocol.CMD_TUNER_INPUT} $_tunerInput');
+    }
+    if (_tunerRefNeedsSync) {
+      log.info("Reconnected, re-applying tuner reference frequency $_tunerRefFreq");
+      _tunerRefNeedsSync = !_send('${HMIProtocol.CMD_TUNER_REF_FREQ} $_tunerRefFreq');
+    }
+    if (_tunerMuteNeedsSync) {
+      log.info("Reconnected, re-applying tuner mute $_tunerMute");
+      _tunerMuteNeedsSync = !_send(
+          '${HMIProtocol.CMD_MENU_ITEM_CHANGE} ${HMIProtocol.MENU_ID_TUNER_MUTE} ${_tunerMute ? 1 : 0}');
+    }
+    if (_tunerWanted) {
+      log.info("Reconnected with the tuner open, re-requesting it");
+      _send(HMIProtocol.CMD_TUNER_ON);
+    } else if (_tunerNeedsOff) {
+      log.info("Reconnected, making sure the host tuner is off");
+      _tunerNeedsOff = false;
+      _send(HMIProtocol.CMD_TUNER_OFF);
+    }
   }
 
   /// Send a command that carries list context, used when its reply arrives.
   ///
   /// `ssg <props> <snapshot id>`, `p <props> <pedalboard index> <bank id>`,
-  /// `b <dir up> <bank id>` — all of them page 9 entries at a time.
+  /// `b <dir> <bank id>` — all of them page 9 entries at a time.
   void _sendListRequest(_PendingRequest request) {
-    final parts = [request.command];
-
-    if (request.command == HMIProtocol.CMD_SNAPSHOTS) {
-      parts.add('${request.props}');
-      parts.add('${request.index}');
-    } else if (request.command == HMIProtocol.CMD_PEDALBOARDS) {
-      parts.add('${request.props}');
-      parts.add('${request.index}');
-      parts.add('${request.bank}');
-    } else if (request.command == HMIProtocol.CMD_BANKS) {
-      parts.add('${request.props}');
-      parts.add('${request.index}');
-    }
+    final command = buildListingRequest(
+      request.command,
+      dir: request.props,
+      index: request.index,
+      bank: request.bank,
+    );
 
     if (_clients.isEmpty) {
-      log.fine("Not connected, dropping: ${parts.join(' ')}");
+      log.fine("Not connected, dropping: $command");
       return;
     }
-    _pending.add(request);
-    _armPendingTimeout();
-    broadcast(parts.join(' '));
+    request.feedListing = true;
+    _enqueue(request);
+    broadcast(command);
   }
 
   void _armPendingTimeout() {
@@ -475,6 +651,11 @@ class HMIServer {
   void _clearPending() {
     _pendingTimer?.cancel();
     _pendingTimer = null;
+    for (final request in _pending) {
+      if (request.reply != null && !request.reply!.isCompleted) {
+        request.reply!.complete(HmiReply.lost);
+      }
+    }
     _pending.clear();
     _snapshotAcc.clear();
     _bankAcc.clear();
@@ -494,10 +675,17 @@ class HMIServer {
     final status = args.isEmpty ? -1 : (int.tryParse(args[0]) ?? -1);
     final data = args.length > 1 ? args.sublist(1).join(' ') : '';
 
+    // Wake up an awaiter (e.g. savePedalboard) before doing any list work.
+    if (request.reply != null && !request.reply!.isCompleted) {
+      request.reply!.complete(HmiReply(status, data));
+    }
+
     if (status < 0) {
       log.warning("${request.command} failed with status $status");
       return;
     }
+
+    if (!request.feedListing) return;
 
     switch (request.command) {
       case HMIProtocol.CMD_SNAPSHOTS:
@@ -569,11 +757,18 @@ class HMIServer {
     _snapshotsController.add(SnapshotsEvent(_currentSnapshotIndex, _snapshots));
   }
 
-  /// Fetch the bank list. `b` has no "initial" flag: dir_up=1 from bank 0 gives
-  /// the first window.
-  void getBanks() {
+  /// Fetch the bank list.
+  ///
+  /// `b <dir> <bank>` takes a *direction*, not a pagination bitmask: the
+  /// Dwarf sends `PAGE_DIR_INIT` (2, absolute) with the bank it is on for the
+  /// first/refresh request and `PAGE_DIR_UP` (1) with the current hover when
+  /// paging (see `request_banks_list()` in the reference firmware). Passing
+  /// 1 here would make mod-ui step one bank first.
+  void getBanks({int? bankId}) {
+    final bank = bankId ?? _currentBankId;
     _bankAcc.clear();
-    _sendListRequest(_PendingRequest(HMIProtocol.CMD_BANKS, props: 1, index: 0));
+    _sendListRequest(_PendingRequest(HMIProtocol.CMD_BANKS,
+        props: HMIProtocol.BANK_DIR_INIT, index: bank < 0 ? 0 : bank));
   }
 
   void _onBanksResponse(String data) {
@@ -610,7 +805,7 @@ class HMIServer {
 
     if (window.end < window.count && window.end > window.start) {
       _sendListRequest(_PendingRequest(HMIProtocol.CMD_BANKS,
-          props: HMIProtocol.FLAG_PAGINATION_PAGE_UP, index: window.end - 1));
+          props: HMIProtocol.BANK_DIR_NEXT, index: window.end - 1));
       return;
     }
 
@@ -619,12 +814,46 @@ class HMIServer {
   }
 
   /// Fetch the pedalboard list of [bankId] (mod-ui's own indexing).
-  void getPedalboards(int bankId) {
-    _currentBankId = bankId;
+  ///
+  /// Without [makeCurrent] the request does not change the bank used by
+  /// [getBanks]/[loadPedalboard] defaults, which matters for the bank editor
+  /// looking at a bank other than the one currently shown.
+  void getPedalboards(int bankId, {bool makeCurrent = true}) {
+    if (makeCurrent) _currentBankId = bankId;
     _pedalboardAcc.clear();
     _pedalboardAccBank = bankId;
     _sendListRequest(_PendingRequest(HMIProtocol.CMD_PEDALBOARDS,
         props: HMIProtocol.FLAG_PAGINATION_INITIAL_REQ, index: 0, bank: bankId));
+  }
+
+  /// Decode the entries of a `p` window, with their 0-based bank positions.
+  ///
+  /// The layout depends on factory banks, and the announced index carries
+  /// mod-ui's `pedalboard_index_offset`; the position is the raw array index,
+  /// which is what `pb`, `br`, `pbd` and `ba` index with.
+  static List<PedalboardEntry> _parsePedalboardEntries(_Window window) {
+    final tokens = window.tokens;
+    final count = window.end - window.start;
+    final factory = tokens.length == count * 3;
+    final result = <PedalboardEntry>[];
+    var position = window.start;
+
+    if (factory) {
+      for (var i = 0; i + 2 < tokens.length; i += 3, position++) {
+        final index = int.tryParse(tokens[i]);
+        final flags = int.tryParse(tokens[i + 1]);
+        if (index == null || flags == null) break;
+        result.add(PedalboardEntry(index, tokens[i + 2], flags, position: position));
+      }
+    } else {
+      for (var i = 0; i + 1 < tokens.length; i += 2, position++) {
+        final index = int.tryParse(tokens[i + 1]);
+        if (index == null) break;
+        result.add(PedalboardEntry(index, tokens[i], 0, position: position));
+      }
+    }
+
+    return result;
   }
 
   void _onPedalboardsResponse(String data) {
@@ -635,23 +864,8 @@ class HMIServer {
       return;
     }
 
-    final tokens = window.tokens;
-    final entries = window.end - window.start;
-    final factory = tokens.length == entries * 3;
-
-    if (factory) {
-      for (var i = 0; i + 2 < tokens.length; i += 3) {
-        final index = int.tryParse(tokens[i]);
-        final flags = int.tryParse(tokens[i + 1]);
-        if (index == null || flags == null) break;
-        _pedalboardAcc[index] = PedalboardEntry(index, tokens[i + 2], flags);
-      }
-    } else {
-      for (var i = 0; i + 1 < tokens.length; i += 2) {
-        final index = int.tryParse(tokens[i + 1]);
-        if (index == null) break;
-        _pedalboardAcc[index] = PedalboardEntry(index, tokens[i], 0);
-      }
+    for (final entry in _parsePedalboardEntries(window)) {
+      _pedalboardAcc[entry.position] = entry;
     }
 
     if (window.end < window.count && window.end > window.start) {
@@ -662,8 +876,47 @@ class HMIServer {
       return;
     }
 
-    final pedalboards = _pedalboardAcc.values.toList()..sort((a, b) => a.index.compareTo(b.index));
+    final pedalboards = _pedalboardAcc.values.toList()
+      ..sort((a, b) => a.position.compareTo(b.position));
     _pedalboardListController.add(PedalboardListEvent(_pedalboardAccBank, pedalboards));
+  }
+
+  /// Fetch a bank's pedalboards without the push event, paging through the
+  /// windows. Used by the bank editor (it may look at several banks).
+  Future<List<PedalboardEntry>> listPedalboards(int bankId) async {
+    final entries = <int, PedalboardEntry>{};
+    var index = 0;
+    var props = HMIProtocol.FLAG_PAGINATION_INITIAL_REQ;
+
+    while (true) {
+      final reply = await _request(buildListingRequest(
+        HMIProtocol.CMD_PEDALBOARDS,
+        dir: props,
+        index: index,
+        bank: bankId,
+      ));
+      if (!reply.ok) {
+        log.warning("Listing pedalboards of bank $bankId failed: $reply");
+        break;
+      }
+
+      final window = _parseWindow(reply.data);
+      if (window == null) break;
+
+      for (final entry in _parsePedalboardEntries(window)) {
+        entries[entry.position] = entry;
+      }
+
+      if (window.end < window.count && window.end > window.start) {
+        props = HMIProtocol.FLAG_PAGINATION_PAGE_UP;
+        index = window.end - 1;
+        continue;
+      }
+      break;
+    }
+
+    return entries.values.toList()
+      ..sort((a, b) => a.position.compareTo(b.position));
   }
 
   // ============ Notifications from mod-ui ============
@@ -695,22 +948,11 @@ class HMIServer {
         ? (rest.length > 1 ? int.tryParse(rest[1]) ?? -1 : -1)
         : (rest.isNotEmpty ? int.tryParse(rest[0]) ?? -1 : -1);
 
-    if (factory) {
-      final tail = rest.sublist(2);
-      for (var i = 0; i + 2 < tail.length; i += 3) {
-        final index = int.tryParse(tail[i]);
-        final flags = int.tryParse(tail[i + 1]);
-        if (index == null || flags == null) break;
-        pedalboards.add(PedalboardEntry(index, tail[i + 2], flags));
-      }
-    } else {
-      final tail = rest.isNotEmpty ? rest.sublist(1) : <String>[];
-      for (var i = 0; i + 1 < tail.length; i += 2) {
-        final index = int.tryParse(tail[i + 1]);
-        if (index == null) break;
-        pedalboards.add(PedalboardEntry(index, tail[i], 0));
-      }
-    }
+    final tail = factory
+        ? (rest.length > 2 ? rest.sublist(2) : <String>[])
+        : (rest.isNotEmpty ? rest.sublist(1) : <String>[]);
+    pedalboards.addAll(
+        _parsePedalboardEntries(_Window(count, start, end, tail)));
 
     log.info("Initial state: bank=$bankId current=$current count=$count");
     _initialStateController.add(InitialStateEvent(bankId, current, count, pedalboards));
@@ -732,23 +974,8 @@ class HMIServer {
 
     log.info("Boot: brightness=$brightness qbmode=$quickBypassMode "
         "tunermute=$tunerMute profile=$profileIndex");
+    _tunerMute = tunerMute;
     _bootController.add(BootEvent(brightness, quickBypassMode, tunerMute, profileIndex));
-  }
-
-  void _handleBankChange(Socket client, List<String> args) {
-    final tokens = tokenizeHmi(args.join(' '));
-    final bankId = tokens.isEmpty ? null : int.tryParse(tokens[0]);
-
-    if (bankId == null) {
-      log.warning("Bank change: invalid arguments '$args'");
-      _sendResponse(client, -1);
-      return;
-    }
-
-    log.info("Bank change to: $bankId");
-    _currentBankId = bankId;
-    _bankChangeController.add(BankChangeEvent(bankId));
-    _sendResponse(client, 0);
   }
 
   void _handlePedalboardChange(Socket client, List<String> args) {
@@ -824,6 +1051,46 @@ class HMIServer {
     _sendResponse(client, 0);
   }
 
+  /// `ti <port>`: the host telling the HMI which tuner input is selected.
+  ///
+  /// This is the same direction mod-ui uses at boot when the hardware
+  /// descriptor enables `hmi_set_tuner_input` (the Dwarf does; our descriptor
+  /// does not). The reference firmware applies only 1 or 2 and always answers
+  /// `r 0`, so do the same.
+  void _handleTunerInput(Socket client, List<String> args) {
+    final input = args.isEmpty ? null : int.tryParse(args[0]);
+
+    if (input == 1 || input == 2) {
+      _tunerInput = input!;
+      _tunerInputNeedsSync = false;
+      log.info("Tuner input set to $input");
+      _tunerSettingsController.add(TunerSettingsEvent(_tunerInput, _tunerRefFreq));
+    } else {
+      log.warning("Tuner input: invalid value '${args.isEmpty ? '' : args[0]}'");
+    }
+
+    _sendResponse(client, 0);
+  }
+
+  /// `tr <hz>`: the host announcing the tuner's A reference frequency.
+  ///
+  /// Same boot-time push as [HMIProtocol.CMD_TUNER_INPUT]. The reference only
+  /// accepts its 427..453 Hz menu range and answers `r 0` either way.
+  void _handleTunerRefFreq(Socket client, List<String> args) {
+    final freq = args.isEmpty ? null : int.tryParse(args[0]);
+
+    if (freq != null && freq >= tunerRefFreqMin && freq <= tunerRefFreqMax) {
+      _tunerRefFreq = freq;
+      _tunerRefNeedsSync = false;
+      log.info("Tuner reference frequency set to $freq Hz");
+      _tunerSettingsController.add(TunerSettingsEvent(_tunerInput, _tunerRefFreq));
+    } else {
+      log.warning("Tuner reference frequency: invalid value '${args.isEmpty ? '' : args[0]}'");
+    }
+
+    _sendResponse(client, 0);
+  }
+
   void _handleSnapshots(Socket client, List<String> args) {
     // mod-ui never pushes the list; it only answers an `ssg` request. Kept so a
     // host that does push one is still understood.
@@ -863,6 +1130,10 @@ class HMIServer {
       final raw = pairs[i + 1];
       final value = raw.contains('.') ? (double.tryParse(raw) ?? 0.0) : (int.tryParse(raw) ?? 0);
 
+      if (menuId == HMIProtocol.MENU_ID_TUNER_MUTE) {
+        _tunerMute = value != 0;
+      }
+
       log.info("Menu item change: id=$menuId, value=$value");
       _menuItemController.add(MenuItemEvent(menuId, value));
     }
@@ -889,19 +1160,33 @@ class HMIServer {
     _sendResponse(client, 0);
   }
 
+  /// Write one null-terminated protocol line.
+  ///
+  /// mod-ui encodes/decodes the HMI stream as UTF-8 (`data.decode("utf-8")`
+  /// and `msg.encode('utf-8')` in hmi.py) and the firmware passes the bytes
+  /// through untouched, so free text (file paths in `fpc`/`fps`, snapshot
+  /// names in `ssa`) must be UTF-8 on the wire, not Dart's UTF-16 code units.
+  void _writeLine(Socket client, String message) {
+    client.add(utf8.encode('$message\x00'));
+    log.fine("Sent: $message");
+  }
+
   void _sendResponse(Socket client, int status, [String? data]) {
     final response = data != null
-        ? "${HMIProtocol.CMD_RESPONSE} $status $data\x00"
-        : "${HMIProtocol.CMD_RESPONSE} $status\x00";
-    client.add(response.codeUnits);
-    log.fine("Sent: $response");
+        ? '${HMIProtocol.CMD_RESPONSE} $status $data'
+        : '${HMIProtocol.CMD_RESPONSE} $status';
+    _writeLine(client, response);
+  }
+
+  /// Send a bare response with no `r <status>` prefix (`say`, error texts).
+  void _sendRaw(Socket client, String message) {
+    _writeLine(client, message);
   }
 
   /// Send a command to all connected clients
   void broadcast(String command) {
-    final message = "$command\x00";
     for (final client in _clients) {
-      client.add(message.codeUnits);
+      client.add(utf8.encode('$command\x00'));
     }
     log.fine("Broadcast: $command");
   }
@@ -916,11 +1201,106 @@ class HMIServer {
   int get currentBankId => _currentBankId;
 
   /// Ask mod-ui to load a pedalboard from a bank (`pb <bank id> <index>`).
+  ///
+  /// [pedalboardIndex] is the 0-based position in the bank (what the listings
+  /// carry as [PedalboardEntry.position]).
   void loadPedalboard(int pedalboardIndex, {int? bankId}) {
     final effectiveBankId = bankId ?? _currentBankId;
     final command = '${HMIProtocol.CMD_PEDALBOARD_LOAD} $effectiveBankId $pedalboardIndex';
     log.info("Requesting pedalboard load: bankId=$effectiveBankId, index=$pedalboardIndex");
     _send(command);
+  }
+
+  // ============ Bank management (bank contents) ============
+
+  /// Create a user bank (`bn <title>`).
+  ///
+  /// Fails when the title is empty, already used, or reserved; mod-ui answers
+  /// `-2` for duplicates. The new bank is appended, so refresh the `b` listing.
+  Future<bool> createBank(String title) async {
+    final clean = title.replaceAll('"', '').trim();
+    if (clean.isEmpty) {
+      log.warning('Refusing to create a bank with an empty title');
+      return false;
+    }
+    log.info("Creating bank '$clean'");
+    final reply = await _request('${HMIProtocol.CMD_BANK_NEW} $clean');
+    if (!reply.ok) log.warning("Creating bank '$clean' failed: $reply");
+    return reply.ok;
+  }
+
+  /// Delete a user bank (`bd <id>`). Its pedalboards remain in the All bank.
+  Future<bool> deleteBank(int bankId) async {
+    if (bankId < 0) return false;
+    log.info('Deleting bank $bankId');
+    final reply = await _request('${HMIProtocol.CMD_BANK_DELETE} $bankId');
+    if (!reply.ok) log.warning('Deleting bank $bankId failed: $reply');
+    return reply.ok;
+  }
+
+  /// Append pedalboards to [bankId] (`ba <bank> <source> <positions…>`).
+  ///
+  /// [positions] are 0-based positions in [sourceBankId] as reported by
+  /// [listPedalboards] (the All bank is a valid source). The operation copies;
+  /// remove from the source afterwards for a move.
+  Future<bool> addPedalboardsToBank(
+      int bankId, int sourceBankId, List<int> positions) async {
+    final selected = positions.toSet().where((p) => p >= 0).toList()..sort();
+    if (bankId < 0 || sourceBankId < 0 || selected.isEmpty) {
+      log.warning('Refusing to add pedalboards: bank=$bankId '
+          'source=$sourceBankId positions=$positions');
+      return false;
+    }
+
+    log.info('Adding ${selected.length} pedalboard(s) from bank $sourceBankId '
+        'to bank $bankId');
+    final reply = await _request('${HMIProtocol.CMD_ADD_PBS_TO_BANK} '
+        '$bankId $sourceBankId ${selected.join(' ')}');
+    if (!reply.ok) log.warning('Adding pedalboards failed: $reply');
+    return reply.ok;
+  }
+
+  /// Append the pedalboards of whole [bankIds] to [bankId]
+  /// (`ba <bank> -1 <bank ids…>`). Sources are not modified.
+  Future<bool> mergeBanksIntoBank(int bankId, List<int> bankIds) async {
+    final selected = bankIds.toSet().where((b) => b >= 0).toList()..sort();
+    if (bankId < 0 || selected.isEmpty) {
+      log.warning('Refusing to merge banks: destination=$bankId sources=$bankIds');
+      return false;
+    }
+
+    log.info('Merging ${selected.length} bank(s) into bank $bankId');
+    final reply = await _request('${HMIProtocol.CMD_ADD_PBS_TO_BANK} '
+        '$bankId -1 ${selected.join(' ')}');
+    if (!reply.ok) log.warning('Merging banks failed: $reply');
+    return reply.ok;
+  }
+
+  /// Remove the pedalboard at 0-based [position] from [bankId] (`pbd`).
+  ///
+  /// This only removes the bank membership; the bundle stays in the All bank.
+  Future<bool> removePedalboardFromBank(int bankId, int position) async {
+    if (bankId < 0 || position < 0) return false;
+    log.info('Removing pedalboard $position from bank $bankId');
+    final reply = await _request('${HMIProtocol.CMD_PEDALBOARD_DELETE} $bankId $position');
+    if (!reply.ok) {
+      log.warning('Removing pedalboard $position from bank $bankId failed: $reply');
+    }
+    return reply.ok;
+  }
+
+  /// Move the pedalboard at [from] to [to] inside [bankId] (`br`).
+  ///
+  /// Both are 0-based positions. Note that mod-ui currently does not persist
+  /// this on its own (it updates its in-memory bank list only); the next bank
+  /// operation that saves `banks.json` writes the new order.
+  Future<bool> reorderPedalboardInBank(int bankId, int from, int to) async {
+    if (bankId < 0 || from < 0 || to < 0 || from == to) return false;
+    log.info('Moving pedalboard $from -> $to in bank $bankId');
+    final reply = await _request(
+        '${HMIProtocol.CMD_REORDER_PBS_IN_BANK} $bankId $from $to');
+    if (!reply.ok) log.warning('Reordering pedalboards in bank $bankId failed: $reply');
+    return reply.ok;
   }
 
   /// Set a plugin parameter value (`cps <instance> <port symbol> <value>`)
@@ -937,34 +1317,92 @@ class HMIServer {
     _send(command);
   }
 
-  /// Save the current pedalboard
-  void savePedalboard() {
+  /// Save the current pedalboard (`ps`).
+  ///
+  /// The returned future completes when mod-ui has written the bundle and
+  /// answered, which is the point at which the on-disk TTL can be re-read (see
+  /// `Pedalboard.invalidate()`); `false` means it was not saved (no host,
+  /// timeout, or a host-side failure).
+  Future<bool> savePedalboard() async {
     log.info("Saving pedalboard");
-    _send(HMIProtocol.CMD_PEDALBOARD_SAVE);
+    final reply = await _request(HMIProtocol.CMD_PEDALBOARD_SAVE);
+    if (!reply.ok) log.warning("Pedalboard save failed: $reply");
+    return reply.ok;
   }
 
-  /// Turn the tuner on
+  /// Save the current pedalboard under a new [title] (`psa <title>`).
+  ///
+  /// Fails when the title is already used (mod-ui returns `-2`) or when no host
+  /// is connected.
+  Future<bool> savePedalboardAs(String title) async {
+    final clean = title.replaceAll('"', '').trim();
+    if (clean.isEmpty) {
+      log.warning("Refusing to save the pedalboard with an empty title");
+      return false;
+    }
+    log.info("Saving pedalboard as '$clean'");
+    final reply = await _request('${HMIProtocol.CMD_PEDALBOARD_SAVE_AS} $clean');
+    if (!reply.ok) log.warning("Pedalboard save-as failed: $reply");
+    return reply.ok;
+  }
+
+  /// Turn the tuner on (`tn`): mod-ui adds its tuner plugin and starts
+  /// streaming `ts`; the state is re-applied after a reconnect.
   void tunerOn() {
+    _tunerWanted = true;
+    _tunerNeedsOff = false;
     log.info("Turning tuner on");
     _send(HMIProtocol.CMD_TUNER_ON);
   }
 
-  /// Turn the tuner off
+  /// Turn the tuner off (`tf`). If the command cannot be delivered it is
+  /// replayed on the next connection, because leaving the host tuner active
+  /// would keep streaming `ts` and, with the tuner-mute setting on, keep the
+  /// audio outputs muted.
   void tunerOff() {
+    _tunerWanted = false;
     log.info("Turning tuner off");
-    _send(HMIProtocol.CMD_TUNER_OFF);
+    if (!_send(HMIProtocol.CMD_TUNER_OFF)) {
+      _tunerNeedsOff = true;
+    }
   }
 
-  /// Set the tuner input port (1 or 2)
+  /// Set the tuner input port (`ti`, 1 or 2).
+  ///
+  /// mod-ui rejects anything else (`hmi_tuner_input`), and the reference
+  /// firmware only ever sends 1 or 2. A change made while no host is
+  /// connected is replayed on the next connection.
   void setTunerInput(int port) {
+    if (port != 1 && port != 2) {
+      log.warning("Refusing to set tuner input to $port (must be 1 or 2)");
+      return;
+    }
+    _tunerInput = port;
     log.info("Setting tuner input to port $port");
-    _send('${HMIProtocol.CMD_TUNER_INPUT} $port');
+    _tunerInputNeedsSync = !_send('${HMIProtocol.CMD_TUNER_INPUT} $port');
   }
 
-  /// Set the tuner reference frequency (default 440Hz)
+  /// Set the tuner reference frequency (`tr`, 427..453 Hz, default 440).
   void setTunerRefFreq(int freq) {
+    if (freq < tunerRefFreqMin || freq > tunerRefFreqMax) {
+      log.warning("Refusing to set tuner reference frequency to $freq Hz "
+          "(outside $tunerRefFreqMin..$tunerRefFreqMax)");
+      return;
+    }
+    _tunerRefFreq = freq;
     log.info("Setting tuner reference frequency to $freq Hz");
-    _send('${HMIProtocol.CMD_TUNER_REF_FREQ} $freq');
+    _tunerRefNeedsSync = !_send('${HMIProtocol.CMD_TUNER_REF_FREQ} $freq');
+  }
+
+  /// Enable/disable muting the outputs while tuning (`c 2`, MENU_ID_TUNER_MUTE).
+  ///
+  /// The host applies the mute immediately, so it is only meaningful while the
+  /// tuner is on; `tf` unmutes again. The preference is persisted by mod-ui.
+  void setTunerMute(bool mute) {
+    _tunerMute = mute;
+    log.info("Setting tuner mute to $mute");
+    _tunerMuteNeedsSync = !_send(
+        '${HMIProtocol.CMD_MENU_ITEM_CHANGE} ${HMIProtocol.MENU_ID_TUNER_MUTE} ${mute ? 1 : 0}');
   }
 
   // ============ Snapshot Commands ============
@@ -1065,7 +1503,6 @@ class HMIServer {
 
   void dispose() {
     _pendingTimer?.cancel();
-    _bankChangeController.close();
     _bankListController.close();
     _pedalboardChangeController.close();
     _pedalboardLoadController.close();
@@ -1073,11 +1510,11 @@ class HMIServer {
     _initialStateController.close();
     _bootController.close();
     _tunerController.close();
+    _tunerSettingsController.close();
     _snapshotsController.close();
     _menuItemController.close();
     _fileParamController.close();
     _pedalboardClearController.close();
-    _pedalboardReloadController.close();
     _connectController.close();
     for (final client in _clients) {
       client.close();

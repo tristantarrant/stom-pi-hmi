@@ -150,13 +150,20 @@ class _TransportWidgetState extends State<TransportWidget> {
     _lastTap = now;
   }
 
-  void _save() {
+  Future<void> _save() async {
     _log.info('Saving pedalboard');
-    widget.hmiServer?.savePedalboard();
-    setState(() {
-      _savedTempo = _tempo;
-      _savedBpb = _beatsPerBar;
-    });
+    final ok = await (widget.hmiServer?.savePedalboard() ?? Future.value(false));
+    if (!mounted) return;
+    if (ok) {
+      setState(() {
+        _savedTempo = _tempo;
+        _savedBpb = _beatsPerBar;
+      });
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Saving the pedalboard failed')),
+      );
+    }
   }
 
   int? _lastTap;

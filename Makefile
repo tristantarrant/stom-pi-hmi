@@ -22,7 +22,7 @@ FLUTTERPI ?= flutterpi_tool
 PI_BUNDLE := build/flutter-pi/aarch64-generic
 
 .DEFAULT_GOAL := help
-.PHONY: help deps analyze format run bundle linux linux-debug pi deb deb-pi \
+.PHONY: help deps analyze format test run bundle linux linux-debug pi deb deb-pi \
         deploy restart cache version clean distclean
 
 help: ## list the targets
@@ -38,6 +38,9 @@ analyze: deps ## static analysis of lib/ (warnings reported, only errors fail)
 
 format: ## dart format lib/
 	$(DART) format lib
+
+test: deps ## protocol conformance and widget-free unit tests (test/)
+	$(FLUTTER) test --no-pub
 
 run: deps ## run the app on this machine (GTK window)
 	$(FLUTTER) run -d linux

@@ -40,6 +40,25 @@ class Bank {
   bool get isReadOnly => (flags & 0x2) != 0; // FLAG_NAVIGATION_READ_ONLY
   bool get isFactory => (flags & 0x1) != 0; // FLAG_NAVIGATION_FACTORY
 
+  /// The "All Pedalboards" / "All User Pedalboards" / "All Factory Pedalboards"
+  /// pseudo-banks. They are read-only for membership even when the host does
+  /// not send flags (without factory banks mod-ui lists every bank with 0).
+  bool get isAllPedalboards {
+    final title = hwTitle(this.title);
+    return title == 'ALL PEDALBOARDS' ||
+        title == 'ALL USER PEDALBOARDS' ||
+        title == 'ALL FACTORY PEDALBOARDS';
+  }
+
+  /// Whether pedalboards can be added to/removed from this bank and reordered
+  /// in it. Matches mod-ui's `userbanks_offset` checks: only real user banks.
+  bool get canEditContents =>
+      !isDivider && !isReadOnly && !isFactory && !isAllPedalboards;
+
+  /// Whether this bank can be used as a source for [canEditContents] checks
+  /// (the All bank can be copied from; factory banks cannot).
+  bool get canBeSource => !isDivider && !isFactory;
+
   /// Preset bank list for one banks.json entry.
   factory Bank.fromJson(int index, Map<String, dynamic> json) {
     final pedalboards = (json['pedalboards'] as List<dynamic>?) ?? [];

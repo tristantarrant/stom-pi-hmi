@@ -95,17 +95,19 @@ class _PedalEditorWidgetState extends State<PedalEditorWidget> {
     _sendFileParameterChange(param.uri, path);
   }
 
-  void _savePedalboard() {
+  Future<void> _savePedalboard() async {
     final hmiServer = widget.hmiServer;
-    if (hmiServer != null) {
-      hmiServer.savePedalboard();
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Pedalboard saved'),
-          duration: Duration(seconds: 1),
-        ),
-      );
-    }
+    if (hmiServer == null) return;
+
+    final ok = await hmiServer.savePedalboard();
+    if (!mounted) return;
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(ok ? 'Pedalboard saved' : 'Saving the pedalboard failed'),
+        duration: const Duration(seconds: 1),
+      ),
+    );
   }
 
   Widget _buildHeader(Pedal pedal) {

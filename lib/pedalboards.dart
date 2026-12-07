@@ -41,7 +41,6 @@ class _PedalboardsWidgetState extends State<PedalboardsWidget> {
   StreamSubscription<PedalboardLoadEvent>? _loadSubscription;
   StreamSubscription<FileParamEvent>? _fileParamSubscription;
   StreamSubscription<void>? _clearSubscription;
-  StreamSubscription<void>? _reloadSubscription;
   StreamSubscription<MenuItemEvent>? _transportSubscription;
   StreamSubscription<SnapshotsEvent>? _snapshotSubscription;
   StreamSubscription<PedalboardListEvent>? _listSubscription;
@@ -134,6 +133,11 @@ class _PedalboardsWidgetState extends State<PedalboardsWidget> {
 
     _clearSubscription = hmi.onPedalboardClear.listen((_) {
       log.info("HMI pedalboard clear event");
+      // The host is (re)loading a board; any parse cached from before the load
+      // is stale, and the file parameters belong to the old board.
+      if (activePedalboard >= 0 && activePedalboard < pedalboards.length) {
+        pedalboards[activePedalboard].invalidate();
+      }
       setState(() {
         _editMode = false;
         _pedals = null;
@@ -142,12 +146,6 @@ class _PedalboardsWidgetState extends State<PedalboardsWidget> {
         _currentSnapshotIndex = -1;
       });
       _fileParamValues.clear();
-    });
-
-    _reloadSubscription = hmi.onPedalboardReload.listen((_) {
-      log.info("HMI pedalboard list reload");
-      setState(() { _loadingPedalboards = true; });
-      load();
     });
 
     _connectSubscription = hmi.onConnected.listen((_) {
@@ -159,6 +157,7 @@ class _PedalboardsWidgetState extends State<PedalboardsWidget> {
       if (!mounted || event.bankId != widget.bankId) return;
       log.info("HMI pedalboard list: bank=${event.bankId} count=${event.pedalboards.length}");
       _listingFallbackTimer?.cancel();
+      _lastListing = event.pedalboards;
       _applyListing(event.pedalboards);
     });
 
@@ -365,7 +364,6 @@ class _PedalboardsWidgetState extends State<PedalboardsWidget> {
     _loadSubscription?.cancel();
     _fileParamSubscription?.cancel();
     _clearSubscription?.cancel();
-    _reloadSubscription?.cancel();
     _transportSubscription?.cancel();
     _snapshotSubscription?.cancel();
     _listSubscription?.cancel();
@@ -381,6 +379,10 @@ class _PedalboardsWidgetState extends State<PedalboardsWidget> {
 
   // Cached pedalboard data from disk — only rescanned on explicit reload
   Map<String, Pedalboard> _allPedalboards = {};
+
+  /// Last listing the host sent for the current bank, used to keep the host's
+  /// order after a disk rescan (a save rewrites the TTL but not the ordering).
+  List<PedalboardEntry>? _lastListing;
 
   /// Scan the filesystem for pedalboards and cache them.
   Future<void> _scanPedalboards() async {
@@ -408,7 +410,7 @@ class _PedalboardsWidgetState extends State<PedalboardsWidget> {
   /// The index the host expects in `pb <bank> <index>` is the position in *its*
   /// bank listing, which is not necessarily the order we find bundles on disk,
   /// so the listing wins and disk data is only used to fill in the content.
-  void _applyListing(List<PedalboardEntry> entries) {
+  void _applyListing(List<PedalboardEntry> entries, {int? activeIndex}) {
     if (!mounted) return;
 
     final byTitle = <String, Pedalboard>{};
@@ -429,7 +431,7 @@ class _PedalboardsWidgetState extends State<PedalboardsWidget> {
       }
     }
 
-    _setPedalboards(newPedalboards);
+    _setPedalboards(newPedalboards, activeIndex: activeIndex);
   }
 
   /// Disk-only fallback, used when the host does not answer the listing request.
@@ -471,6 +473,7 @@ class _PedalboardsWidgetState extends State<PedalboardsWidget> {
   /// Full reload: rescan the filesystem, then ask the host for its bank listing.
   Future load() async {
     log.info("Loading pedalboards for bank ${widget.bankId}");
+    _lastListing = null;
     await _scanPedalboards();
     if (!mounted) return;
 
@@ -493,21 +496,91 @@ class _PedalboardsWidgetState extends State<PedalboardsWidget> {
   }
 
   /// Apply bank filter on cached data (no filesystem rescan).
-  Future _applyFilter() async {
+  Future _applyFilter({int? activeIndex}) async {
     final newPedalboards = await _filterForBank();
     if (!mounted) return pedalboards;
-    _setPedalboards(newPedalboards);
+    _setPedalboards(newPedalboards, activeIndex: activeIndex);
     return pedalboards;
   }
 
-  void _setPedalboards(List<Pedalboard> newPedalboards) {
+  /// Re-read the pedalboard bundles after the host rewrote them (a save) or
+  /// after an edit that the host applied.
+  ///
+  /// The app reads boards from disk, so once mod-ui has written the TTL the
+  /// cached model is stale. This rescans, re-applies the host's ordering, and
+  /// reloads the open editor. Set [refreshHostListing] after a save-as (new
+  /// title/path, new bank entry) so `b`/`p` are requested again.
+  Future<void> resync({bool refreshHostListing = false}) async {
+    log.info('Resyncing pedalboards from disk');
+    _listingFallbackTimer?.cancel();
+    await _scanPedalboards();
+    if (!mounted) return;
+
+    final wasEditing = _editMode;
+    final current = activePedalboard;
+    final listing = _lastListing;
+    if (listing != null && !refreshHostListing) {
+      _applyListing(listing, activeIndex: current);
+    } else {
+      await _applyFilter(activeIndex: current);
+    }
+    if (!mounted) return;
+
+    if (wasEditing) {
+      setState(() {
+        _editMode = true;
+      });
+      await _reloadPedals(refresh: true);
+    }
+
+    if (refreshHostListing) {
+      final hmi = widget.hmiServer;
+      hmi?.getBanks();
+      hmi?.getPedalboards(widget.bankId);
+    }
+  }
+
+  /// Load the active pedalboard's plugins, optionally dropping the cached parse
+  /// first (a save or an external edit changes the TTL).
+  Future<void> _reloadPedals({bool refresh = false}) async {
+    if (activePedalboard < 0 || activePedalboard >= pedalboards.length) {
+      if (mounted) {
+        setState(() {
+          _loadingPedals = false;
+        });
+      }
+      return;
+    }
+
+    setState(() {
+      _loadingPedals = true;
+    });
+
+    final board = pedalboards[activePedalboard];
+    if (refresh) board.invalidate();
+    final pedals = await board.getPedals();
+    if (!mounted) return;
+
+    setState(() {
+      _pedals = pedals;
+      _loadingPedals = false;
+    });
+    // Stored `fpc` values win over what the TTL says for file parameters.
+    _applyStoredFileParams();
+  }
+
+  void _setPedalboards(List<Pedalboard> newPedalboards, {int? activeIndex}) {
     if (!mounted) return;
 
     // Update state atomically — dispose old controller after the frame
-    // to avoid disposing it while the PageView still references it
+    // to avoid disposing it while the PageView still references it.
+    //
+    // The parent's activePedalboardIndex only tracks host-initiated changes, so
+    // a caller that rebuilds the list (resync) passes the locally active page.
+    final preferred = activeIndex ?? widget.activePedalboardIndex;
     final initialPage = newPedalboards.isEmpty
         ? 0
-        : widget.activePedalboardIndex.clamp(0, newPedalboards.length - 1);
+        : preferred.clamp(0, newPedalboards.length - 1);
     final oldController = _pageController;
     _pageController = PageController(initialPage: initialPage);
     if (initialPage >= 0 && initialPage < newPedalboards.length) {
@@ -553,23 +626,11 @@ class _PedalboardsWidgetState extends State<PedalboardsWidget> {
     } else {
       setState(() {
         _editMode = true;
-        _loadingPedals = true;
       });
 
-      // Load pedals for the current pedalboard
-      if (activePedalboard >= 0 && activePedalboard < pedalboards.length) {
-        final pedals = await pedalboards[activePedalboard].getPedals();
-        // Apply stored file param values before setting state
-        _pedals = pedals;
-        _applyStoredFileParams();
-        setState(() {
-          _loadingPedals = false;
-        });
-      } else {
-        setState(() {
-          _loadingPedals = false;
-        });
-      }
+      // Re-parse the bundle: the TTL may have been rewritten by a save or by
+      // the web UI since this Pedalboard object was loaded.
+      await _reloadPedals(refresh: true);
     }
   }
 
@@ -697,13 +758,24 @@ class _PedalboardsWidgetState extends State<PedalboardsWidget> {
     _lastTap = now;
   }
 
-  void _saveTransport() {
+  Future<void> _saveTransport() async {
     log.info('Saving pedalboard transport');
-    widget.hmiServer?.savePedalboard();
+    final ok = await (widget.hmiServer?.savePedalboard() ?? Future.value(false));
+    if (!mounted) return;
+
+    if (!ok) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Saving the pedalboard failed')),
+      );
+      return;
+    }
+
     setState(() {
       _savedBpm = _bpm;
       _savedBpb = _bpb;
     });
+    // mod-ui rewrote the bundle; pick up the new TTL.
+    await resync();
   }
 
   Widget _buildTransportBar(bool isActive) {

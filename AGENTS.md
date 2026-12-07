@@ -10,13 +10,16 @@ lib/
 ├── hmi_server.dart            # TCP HMI server (mod-ui connects as client)
 ├── hmi_protocol.dart          # Protocol constants mirroring mod-ui's mod_protocol.py
 ├── pedalboards.dart           # Pedalboard list/switcher widget
-├── pedalboard.dart            # Pedalboard model (parses TTL files)
+├── pedalboard.dart            # Pedalboard model (parses TTL: plugins + cables)
+├── pedalboard_graph.dart      # PortRef / PedalConnection / PedalboardGraph
+├── pedalboard_edit.dart       # Editable draft + change log (transport-agnostic)
 ├── pedal.dart                 # Pedal/plugin model, LV2PluginCache, FileParameter
 ├── pedal_editor.dart          # Parameter editor for pedals
 ├── file_types.dart            # File type configurations for user files
 ├── file_parameter_widget.dart # File parameter picker widget
 ├── bank.dart                  # Bank model (loads from banks.json)
 ├── banks.dart                 # Bank selection widget
+├── bank_editor.dart           # Bank contents editor (add/remove/reorder/merge)
 ├── tuner.dart                 # Chromatic tuner widget
 ├── snapshots.dart             # Snapshot management widget
 ├── transport.dart             # Tempo/transport control widget
@@ -33,21 +36,41 @@ lib/
 - Bidirectional TCP communication on port **9898** (`MOD_HMI_TCP_PORT` in
   `/etc/default/stom-pi` must match; mod-ui's own fallback is 5000)
 - Flutter app runs as **server**, mod-ui connects as **client**
-- Commands are null-terminated strings (e.g., `pb 1 2\x00`)
+- Commands are null-terminated UTF-8 strings (e.g., `pb 1 2\x00`); mod-ui
+  encodes/decodes the stream as UTF-8 (`hmi.py`), and the firmware passes the
+  bytes through, so file paths and names must not be treated as Latin-1
 - Protocol constants in `hmi_protocol.dart` mirror `mod-ui/mod/mod_protocol.py`
-- Every command is answered with exactly one `r <status> [data]`; the app
-  queues its requests FIFO (`_pending` in `hmi_server.dart`) and routes the
-  reply by command, so `b`/`p`/`ssg` listings can be consumed
+  and the reference firmware's `mod-protocol.h` (mod-controller-proto); the
+  conformance table is enforced by `make test`
+- Every host command is answered with exactly one message: normally
+  `r <status> [data]`, `not found` for an unregistered command (the firmware's
+  `RESP_ERR_COMMAND_NOT_FOUND`, which mod-ui's `Protocol.RESPONSES` accepts),
+  and an echo for `say`. The app queues its own requests FIFO (`_pending` in
+  `hmi_server.dart`) and routes the reply by command, so `b`/`p`/`ssg`
+  listings can be consumed
 - Free-text fields are wrapped in double quotes by mod-ui's `normalize_for_hw()`
   (ascii, upper case, 31 chars), so payloads must be split with
   `tokenizeHmi()`, never `split(' ')`
 - Listings are paged: `b`, `p` and `ssg` return `<count> <start> <end>` plus the
   nine (or fewer) entries of that window, so the app walks them with
   `FLAG_PAGINATION_PAGE_UP` and accumulates
+- `b <dir> <bank>` takes a *direction* (`0` prev, `1` next, `2` absolute;
+  `PAGE_DIR_*` in the firmware's `mode_navigation.c`), not the pagination
+  bitmask. The first/refresh request is `b 2 <current bank>`
+  (`BANK_DIR_INIT`); `p`/`ssg` do use the bitmask (`4` = initial request)
 - Bank/pedalboard indices are the host's, not ours: `pb <bank> <index>` refers
   to mod-ui's own bank layout (`bank 0` = all pedalboards, or `bank 1` = all
-  user pedalboards when the host was built with factory banks) and to lilv's
-  enumeration order inside a bank. `is`/`b`/`p` are the only source of truth
+  user pedalboards when the host was built with factory banks). The `is`
+  current-pedalboard index and the `pb` argument are positions in that bank's
+  array, while the per-entry index in a `p` listing is offset by one when the
+  host has no factory banks (`pedalboard_index_offset` in `mod/host.py`), so
+  the app follows positions and does not forward the listed entry index.
+  `is`/`b`/`p` are the only source of truth
+- Host→app commands that only make sense on the Dwarf hardware (`l`,
+  `displ_bright`, `glcd_*`, `a`/`d`/`s`/`g`/`pa`, `restore`, `reset_eeprom`,
+  `screenshot`) are acknowledged with `r 0` and otherwise ignored; the
+  reference replies `r 0` too, and replying anything else would make mod-ui
+  report the action as failed
 
 ### Custom Protocol Extensions
 These live on the mod-ui fork's canonical `stom-pi-ui` branch (they were lost
@@ -94,11 +117,20 @@ Event streams:
   pairs must be read, not just the first two
 
 Outgoing commands:
-- `loadPedalboard(index, {bankId})` - load pedalboard (`pb <bank> <index>`)
-- `getBanks()`, `getPedalboards(bankId)`, `getSnapshots()` - paged listings
+- `loadPedalboard(index, {bankId})` - load pedalboard (`pb <bank> <index>`);
+  the index is the 0-based `PedalboardEntry.position`
+- `getBanks()`, `getPedalboards(bankId, {makeCurrent})`, `getSnapshots()` - paged
+  listings; `listPedalboards(bankId)` fetches one bank's list without the push
+  event (used by the bank editor)
+- `createBank(title)` (`bn`), `deleteBank(id)` (`bd`)
+- `addPedalboardsToBank(dst, src, positions)` (`ba dst src …`),
+  `mergeBanksIntoBank(dst, ids)` (`ba dst -1 …`)
+- `removePedalboardFromBank(bank, position)` (`pbd`),
+  `reorderPedalboardInBank(bank, from, to)` (`br`)
 - `setParameter(instance, portSymbol, value)` - set plugin control parameter
 - `setFileParameter(instance, paramUri, path)` - set plugin file parameter
-- `savePedalboard()` - save current pedalboard
+- `savePedalboard()` - save current pedalboard (`Future<bool>`; await it before
+  re-reading the TTL). `savePedalboardAs(title)` for `psa`
 - `tunerOn/Off()`, `setTunerInput()`, `setTunerRefFreq()`
 - `loadSnapshot()`, `saveSnapshot()`, `saveSnapshotAs()`, `deleteSnapshot()`
   (`sss` takes no index: it saves into the host's current snapshot)
@@ -119,7 +151,69 @@ Outgoing commands:
 ### Pedalboard (pedalboard.dart)
 - Parses pedalboard TTL files using rdflib
 - `getPedals()` extracts plugin instances with current parameter values
+- `getGraph()` parses the whole bundle once: plugins (URI, number, enabled,
+  `ingen:canvasX/Y`, `pedal:instanceLabel`) plus cables (`ingen:tail` →
+  `ingen:head`, `instance/port`, system ports without an instance)
+- `invalidate()` drops the cached parse; mod-ui rewrites the TTL when it saves
+  (and the web UI can edit the same file), so anything that displays a board
+  must re-read after a save/load
+- `PortRef`/`PedalConnection` live in `pedalboard_graph.dart`; `PortRef.graphId`
+  produces mod-ui's `/graph/<instance>/<port>` form for a transport
 - Sorting by path matches mod-ui's Lilv enumeration order
+
+### Pedalboard editing (pedalboard_edit.dart) — model only, no wire
+- `PedalboardEditSession` is a mutable copy of a parsed [PedalboardGraph]:
+  add/remove plugin, connect/disconnect ports, move, label, enable, with
+  validation (instance names as mod-ui generates them, unknown instances,
+  duplicate/self cables) and an ordered `changes` log of `PedalboardChange`
+  (`AddPluginChange`, `RemovePluginChange`, `ConnectChange`,
+  `DisconnectChange`, `PositionChange`, `LabelChange`, `EnabledChange`)
+- The log is transport-agnostic: the future HMI-command or web-API transport
+  replays it in order. `markSaved()` sets the revert baseline; `revert()` undoes
+  everything since; `clearChanges()` drops the log without moving the baseline
+- `suggestInstanceName(uri, preferred:)` mirrors the web UI's `generateInstance`
+  (last alnum URI segment, non-alnum → `_`, leading digit → `_` prefix, unique)
+- `LV2PluginCache.listPlugins()` / `searchPlugins()` feed the "add plugin"
+  picker (unparsed bundles are read in one background isolate, then cached)
+
+## Bank contents editor (banks.dart + bank_editor.dart)
+The reference HMI can manage the *contents* of user banks (not bank order):
+- `br <bank> <from> <to>` reorders pedalboards inside a user bank (0-based
+  positions, what `PedalboardEntry.position` carries).
+- `pbd <bank> <position>` removes a pedalboard's membership; the bundle stays in
+  All Pedalboards.
+- `ba <dst> <src> <positions…>` appends copies from the All bank or another user
+  bank; `ba <dst> -1 <bank ids…>` merges whole banks. A "move" is add + `pbd`.
+- `bn <title>` / `bd <id>` create/delete banks.
+
+`BanksWidget` lists the banks and offers "New bank" and, for `Bank.canEditContents`
+(real user banks: not divider/read-only/factory/All), "Edit contents", which
+pushes `BankEditorPage`: reorderable pedalboard list (drag handle), remove,
+"Add pedalboards" (pick a source bank, multi-select; optional move when the
+source is editable) and "Merge banks"/"Delete bank". The All bank is a valid
+copy source (`Bank.canBeSource`) but not editable. Factory banks are neither.
+
+Two host behaviours the UI accounts for:
+- Bank ids are list positions, so deleting shifts them; `main.dart` re-resolves
+  the selected bank by title on every `b` listing and falls back to the first
+  real bank if it is gone.
+- `hmi_bank_reorder_pedalboards` does **not** call `save_banks()` (upstream
+  behaviour), so a reorder is in host memory only until the next bank operation
+  that saves `banks.json`. The UI shows the new order immediately; a reboot
+  right after a reorder loses it.
+
+## State resync after edits
+The app reads boards from disk, so after mod-ui has written a board the model is
+stale. `PedalboardsWidget.resync()` rescans, re-applies the host's ordering with
+the locally active page preserved, and reloads an open editor; it is called
+after a successful save (see below) and is the hook the structural editor will
+use. `Pedalboard.invalidate()` is what makes the re-read happen; entering edit
+mode always re-parses the bundle.
+`HMIServer.savePedalboard()` / `savePedalboardAs()` return a future that
+completes on the host's `r` reply, which is the point where the bundle is on
+disk (`HmiReply.notConnected` / `HmiReply.lost` mean it was not saved). Save-as
+additionally needs `resync(refreshHostListing: true)` because the title/path and
+the bank entry change.
 
 ## Widget Index (drawer order)
 
@@ -171,6 +265,7 @@ of the below (`make help` is the same thing).
 make            # target list
 make deps       # flutter pub get
 make analyze    # flutter analyze lib (warnings reported, only errors fail)
+make test       # protocol conformance tests in test/ (flutter test)
 make run        # run on this machine (GTK window)
 make bundle     # Dart kernel only (build/flutter_assets) - fast compile check
 make linux      # desktop release build (MODE=debug for a debug build)
@@ -225,11 +320,33 @@ ssh pi@tatooine "journalctl -u mod-ui -f"        # Check mod-ui logs
 - Some HMI features are firmware-level only (noise gate, compressor, system info)
 - Clear plugin cache after updating: `ssh pi@tatooine "rm -f ~/.cache/stom-pi-hmi/lv2_cache.json"`
 - mod-ui auto-reconnects to stom-pi-hmi when the TCP connection drops (via `set_close_callback` in `TcpHMI`)
-- Handled host→app commands: `pi`, `uc`, `ud`, `pcl`, `pchng`, `pn`, `sn`, `ts`,
-  `c`, `is`, `boot`, `fpc`, `r`. `bchng` and `prl` are handled but mod-ui has no
-  such commands (nothing sends them); `pb`, `b`, `p`, `ssg`, `upr`, `ups`, `ssl`,
-  `sss`, `ssa`, `ssd`, `cps`, `fps`, `ps`, `tn`, `tf`, `ti`, `tr` go the other
-  way (app → host) and are *not* handled here
+- Handled host→app commands: `pi`, `uc`, `ud`, `pcl`, `pchng`, `pb`, `pn`,
+  `sn`, `ts`, `ti`, `tr`, `c`, `is`, `boot`, `fpc`, `ssg`, `r`. `pb`/`ssg`
+  are really app → host (the host never sends them); they are answered for
+  protocol completeness. `ti`/`tr` are also pushed by the host at boot when
+  the descriptor enables `hmi_set_tuner_input`/`hmi_set_tuner_ref_freq` (the
+  Dwarf does, Stom-Pi has no descriptor), so they update the stored tuner
+  settings. The rest of the firmware's host→HMI set is acknowledged with
+  `r 0` (see the protocol section) and an unregistered command gets
+  `not found`. `b`, `p`, `upr`, `ups`, `ssl`, `sss`, `ssa`, `ssd`, `cps`,
+  `fps`, `ps`, `tn`, `tf` go the other way (app → host)
+- Tuner lifecycle: opening the tuner screen sends `tn` (mod-ui adds its tuner
+  plugin, wires it to `current_tuner_port` and starts streaming
+  `ts <hz> <note> <cents>`), leaving it sends `tf` (removes the plugin and
+  unmutes the outputs when the tuner-mute setting is on). This is host state
+  that survives an HMI reconnect and even an app crash, so `HMIServer` keeps
+  the desired state and reconciles it on every connect: it re-sends `tn` if
+  the screen is open, replays a `tf` that could not be delivered, and sends a
+  cleanup `tf` on a fresh start. `ti`/`tr`/`c 2` changes made while
+  disconnected are replayed the same way. `ti`/`tr` are validated against the
+  firmware/gxtuner range (input 1|2, 427–453 Hz). The page exposes the three
+  settings the Dwarf has in its tuner menu: INPUT (1↔2), REFERENCE
+  (427–453 Hz, default 440) and OUTPUT mute (`c <MENU_ID_TUNER_MUTE>`).
+  Their initial values come from the host: `boot` carries the mute and
+  `/etc/mod-hardware-descriptor.json` sets `hmi_set_tuner_input` and
+  `hmi_set_tuner_ref_freq`, which make mod-ui push `ti`/`tr` right after
+  `boot`; `tuner_input_save` persists the input choice. Without that
+  descriptor the page would fall back to input 1 / 440 Hz.
 - Snapshots, banks and pedalboard lists are never pushed by mod-ui: they are
   request/response (`ssg`/`b`/`p` + the `r` payload). The app also reads
   `snapshots.json` and `banks.json` from disk for content (names, bundles), but

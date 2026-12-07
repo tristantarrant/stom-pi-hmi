@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:logging/logging.dart';
+import 'package:stom_pi_hmi/hmi_protocol.dart';
 import 'package:stom_pi_hmi/hmi_server.dart';
 
 final _log = Logger('Tuner');
@@ -19,12 +20,32 @@ class _TunerWidgetState extends State<TunerWidget> {
   String _note = '-';
   double _frequency = 0;
   int _cents = 0;
+
+  /// INPUT / REF FREQ / MUTE, the three settings the Dwarf exposes in its
+  /// tuner menu. They start from the last value announced by the host.
+  late int _input;
+  late int _refFreq;
+  late bool _mute;
+
   StreamSubscription<TunerEvent>? _tunerSubscription;
+  StreamSubscription<TunerSettingsEvent>? _settingsSubscription;
+  StreamSubscription<MenuItemEvent>? _menuSubscription;
+  StreamSubscription<BootEvent>? _bootSubscription;
+  StreamSubscription<void>? _connectSubscription;
 
   @override
   void initState() {
     super.initState();
+    final hmi = widget.hmiServer;
+    _input = hmi?.tunerInput ?? 1;
+    _refFreq = hmi?.tunerRefFreq ?? 440;
+    _mute = hmi?.tunerMute ?? false;
     _subscribeToTuner();
+    _subscribeToSettings();
+    _subscribeToConnection();
+    // HMIServer remembers that the tuner is wanted and re-sends `tn` after a
+    // reconnect (mod-ui's tuner plugin is host state and does not survive a
+    // mod-ui restart), so this only has to ask once.
     widget.hmiServer?.tunerOn();
     _log.info('Tuner turned on');
   }
@@ -42,9 +63,84 @@ class _TunerWidgetState extends State<TunerWidget> {
     });
   }
 
+  void _subscribeToSettings() {
+    final hmi = widget.hmiServer;
+    if (hmi == null) return;
+
+    // `ti`/`tr` pushed by the host at (re)boot.
+    _settingsSubscription = hmi.onTunerSettings.listen((event) {
+      if (!mounted) return;
+      setState(() {
+        _input = event.input;
+        _refFreq = event.refFreq;
+      });
+    });
+
+    // The host can also announce the mute pref as a menu item, and `boot`
+    // carries it; follow both so the chip never lies.
+    _menuSubscription = hmi.onMenuItem.listen((event) {
+      if (!mounted || event.menuId != HMIProtocol.MENU_ID_TUNER_MUTE) return;
+      setState(() {
+        _mute = event.value != 0;
+      });
+    });
+
+    _bootSubscription = hmi.onBoot.listen((event) {
+      if (!mounted) return;
+      setState(() {
+        _mute = event.tunerMute;
+      });
+    });
+  }
+
+  void _subscribeToConnection() {
+    final hmi = widget.hmiServer;
+    if (hmi == null) return;
+
+    _connectSubscription = hmi.onConnected.listen((_) {
+      // readings from the previous host session are stale
+      if (!mounted) return;
+      setState(() {
+        _frequency = 0;
+        _note = '-';
+        _cents = 0;
+      });
+    });
+  }
+
+  void _setInput(int input) {
+    setState(() {
+      _input = input;
+    });
+    _log.info('Tuner input: $input');
+    widget.hmiServer?.setTunerInput(input);
+  }
+
+  void _setRefFreq(int freq) {
+    final clamped =
+        freq.clamp(HMIServer.tunerRefFreqMin, HMIServer.tunerRefFreqMax).toInt();
+    setState(() {
+      _refFreq = clamped;
+    });
+    _log.info('Tuner reference frequency: $clamped Hz');
+    widget.hmiServer?.setTunerRefFreq(clamped);
+  }
+
+  void _setMute(bool mute) {
+    setState(() {
+      _mute = mute;
+    });
+    _log.info('Tuner mute: $mute');
+    widget.hmiServer?.setTunerMute(mute);
+  }
+
   @override
   void dispose() {
     _tunerSubscription?.cancel();
+    _settingsSubscription?.cancel();
+    _menuSubscription?.cancel();
+    _bootSubscription?.cancel();
+    _connectSubscription?.cancel();
     widget.hmiServer?.tunerOff();
     _log.info('Tuner turned off');
     super.dispose();
@@ -52,11 +148,112 @@ class _TunerWidgetState extends State<TunerWidget> {
 
   @override
   Widget build(BuildContext context) {
-    return Center(
-      child: FittedBox(
-        fit: BoxFit.scaleDown,
-        child: _buildTunerDisplay(),
+    return Column(
+      children: [
+        Expanded(
+          child: Center(
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: _buildTunerDisplay(),
+            ),
+          ),
+        ),
+        _buildSettingsBar(),
+      ],
+    );
+  }
+
+  /// INPUT / REF FREQ / MUTE, mirroring the Dwarf's tuner tool menu.
+  Widget _buildSettingsBar() {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
+      decoration: const BoxDecoration(
+        color: Colors.black26,
+        border: Border(top: BorderSide(color: Colors.white12)),
       ),
+      child: Wrap(
+        alignment: WrapAlignment.spaceEvenly,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: 24,
+        runSpacing: 8,
+        children: [
+          _settingsGroup(
+            'INPUT',
+            OutlinedButton(
+              onPressed: () => _setInput(_input == 1 ? 2 : 1),
+              style: OutlinedButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                minimumSize: const Size(84, 36),
+              ),
+              child: Text('IN $_input'),
+            ),
+          ),
+          _settingsGroup(
+            'REFERENCE',
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                IconButton(
+                  onPressed: _refFreq > HMIServer.tunerRefFreqMin
+                      ? () => _setRefFreq(_refFreq - 1)
+                      : null,
+                  icon: const Icon(Icons.remove),
+                  visualDensity: VisualDensity.compact,
+                  tooltip: 'Lower reference frequency',
+                ),
+                SizedBox(
+                  width: 78,
+                  child: Text(
+                    '$_refFreq Hz',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      fontSize: 18,
+                      fontFeatures: [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ),
+                IconButton(
+                  onPressed: _refFreq < HMIServer.tunerRefFreqMax
+                      ? () => _setRefFreq(_refFreq + 1)
+                      : null,
+                  icon: const Icon(Icons.add),
+                  visualDensity: VisualDensity.compact,
+                  tooltip: 'Raise reference frequency',
+                ),
+              ],
+            ),
+          ),
+          _settingsGroup(
+            'OUTPUT',
+            FilterChip(
+              label: Text(_mute ? 'Muted' : 'Audible'),
+              selected: _mute,
+              onSelected: _setMute,
+              showCheckmark: false,
+              avatar: Icon(_mute ? Icons.volume_off : Icons.volume_up, size: 18),
+              visualDensity: VisualDensity.compact,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _settingsGroup(String label, Widget child) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          label,
+          style: const TextStyle(
+            fontSize: 11,
+            letterSpacing: 1.2,
+            color: Colors.grey,
+          ),
+        ),
+        const SizedBox(height: 4),
+        child,
+      ],
     );
   }
 

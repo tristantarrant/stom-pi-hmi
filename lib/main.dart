@@ -115,6 +115,11 @@ class _PiEdeUIState extends State<PiEdeUI> {
   List<Bank> _banks = [];
   bool _banksLoaded = false;
 
+  /// Whether a host bank listing has been seen. The first one is not used to
+  /// re-resolve the selected bank: until then the name may come from the disk
+  /// fallback, whose indexes do not match the host's.
+  bool _bankListSeen = false;
+
   // Active pedalboard index from HMI events
   int _activePedalboardIndex = 0;
 
@@ -147,16 +152,6 @@ class _PiEdeUIState extends State<PiEdeUI> {
   }
 
   void _subscribeToHmiEvents() {
-    hmiServer.onBankChange.listen((event) {
-      if (!mounted) return;
-      log.info("Main: bank change event: bankId=${event.bankId}");
-      setState(() {
-        _currentBankId = event.bankId;
-        _activePedalboardIndex = 0;
-        _updateBankName();
-      });
-    });
-
     hmiServer.onConnected.listen((_) {
       // (re)connected: everything asked for earlier was dropped
       hmiServer.getBanks();
@@ -165,16 +160,47 @@ class _PiEdeUIState extends State<PiEdeUI> {
     hmiServer.onBankList.listen((event) async {
       final fromDisk = await Bank.loadAll();
       if (!mounted) return;
+
+      final banks = Bank.merge(event.banks, fromDisk);
+
+      // Bank ids are positions, so creating/deleting a bank shifts them. Re-find
+      // the selected bank by title; fall back to the first real bank when it is
+      // gone (e.g. the user deleted the bank they were on). The first listing
+      // just establishes the ids (the disk fallback indexes don't match).
+      final currentName = _currentBankName;
+      var selectedId = _currentBankId;
+      if (_bankListSeen) {
+        final byId = banks.where((b) => b.id == selectedId).firstOrNull;
+        final sameBank = byId != null &&
+            !byId.isDivider &&
+            (currentName.isEmpty || hwTitle(byId.title) == hwTitle(currentName));
+        if (!sameBank) {
+          final byName = banks
+              .where((b) =>
+                  currentName.isNotEmpty &&
+                  hwTitle(b.title) == hwTitle(currentName))
+              .firstOrNull;
+          final fallback = byName ?? banks.where((b) => !b.isDivider).firstOrNull;
+          if (fallback != null) selectedId = fallback.id;
+        }
+      }
+      _bankListSeen = true;
+
       setState(() {
-        _banks = Bank.merge(event.banks, fromDisk);
+        _banks = banks;
+        _currentBankId = selectedId;
         _banksLoaded = true;
         _updateBankName();
       });
+      hmiServer.setCurrentBank(selectedId);
     });
 
     hmiServer.onInitialState.listen((event) {
       if (!mounted) return;
       log.info("Main: initial state: bank=${event.bankId} index=${event.pedalboardIndex}");
+      // The host's bank is authoritative: let the next `b` listing accept its
+      // id instead of re-resolving the previous title.
+      _bankListSeen = false;
       setState(() {
         _currentBankId = event.bankId;
         _activePedalboardIndex = event.pedalboardIndex;
@@ -410,6 +436,7 @@ class _PiEdeUIState extends State<PiEdeUI> {
         );
       case 1:
         return BanksWidget(
+          hmiServer: hmiServer,
           selectedBankId: _currentBankId,
           banks: _banks,
           loading: !_banksLoaded,

@@ -1,3 +1,9 @@
+/// Wire constants of the MOD HMI protocol.
+///
+/// The command names, argument layouts, flags and menu item ids mirror the
+/// reference implementation: `mod-protocol.h` from mod-controller-proto (used
+/// by the Dwarf firmware, mod-dwarf-controller) and the Python host schema in
+/// `mod-ui/mod/mod_protocol.py`. Keep this file in sync with both.
 class HMIProtocol {
   static const String CMD_PING = "pi";
   static const String CMD_SAY = "say";
@@ -17,7 +23,6 @@ class HMIProtocol {
   static const String CMD_FILE_PARAM_CURRENT = "fpc";
   static const String CMD_CONTROL_PAGE = "ncp";
   static const String CMD_INITIAL_STATE = "is";
-  static const String CMD_BANK_CHANGE = "bchng";
   static const String CMD_BANKS = "b";
   static const String CMD_BANK_NEW = "bn";
   static const String CMD_BANK_DELETE = "bd";
@@ -32,7 +37,6 @@ class HMIProtocol {
   static const String CMD_PEDALBOARD_SAVE_AS = "psa";
   static const String CMD_PEDALBOARD_CLEAR = "pcl";
   static const String CMD_PEDALBOARD_DELETE = "pbd";
-  static const String CMD_PEDALBOARD_RELOAD_LIST = "prl";
   static const String CMD_REORDER_SSS_IN_PB = "sr";
   static const String CMD_SNAPSHOTS = "ssg";
   static const String CMD_SNAPSHOT_NAME_SET = "sn";
@@ -161,4 +165,39 @@ class HMIProtocol {
   static const int MENU_ID_MASTER_VOL_PORT = 42;
   static const int MENU_ID_EXP_MODE = 43;
   static const int MENU_ID_TOP = 44;
+
+  // Direction argument of the `b` (banks) request. Unlike `p`/`ssg` this is not
+  // the pagination bitmask: the firmware sends 0/1 as a relative step and 2 as
+  // "absolute, centre on the given bank" (PAGE_DIR_DOWN/UP/INIT in
+  // mode_navigation.c). mod-ui also treats 0/1 as relative and anything else
+  // as absolute.
+  static const int BANK_DIR_PREV = 0;
+  static const int BANK_DIR_NEXT = 1;
+  static const int BANK_DIR_INIT = 2;
+}
+
+/// Build one of the paged listing requests.
+///
+/// The three requests differ in their middle argument, exactly as the Dwarf
+/// firmware builds them (`request_banks_list`, `request_pedalboards`,
+/// `request_snapshots` in mode_navigation.c), so keep the field order here:
+///
+///   `b <dir> <bank>`
+///   `p <props bitmask> <pedalboard index> <bank>`
+///   `ssg <props bitmask> <snapshot index>`
+String buildListingRequest(
+  String command, {
+  required int dir,
+  required int index,
+  int bank = 0,
+}) {
+  switch (command) {
+    case HMIProtocol.CMD_BANKS:
+      return '${HMIProtocol.CMD_BANKS} $dir $index';
+    case HMIProtocol.CMD_PEDALBOARDS:
+      return '${HMIProtocol.CMD_PEDALBOARDS} $dir $index $bank';
+    case HMIProtocol.CMD_SNAPSHOTS:
+      return '${HMIProtocol.CMD_SNAPSHOTS} $dir $index';
+  }
+  throw ArgumentError.value(command, 'command', 'not a paged listing request');
 }
