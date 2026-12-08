@@ -1,3 +1,21 @@
+stom-pi-hmi (1.0.0-15) unstable; urgency=medium
+
+  * Top bar: the pedalboards view is the home screen, so it keeps the product
+    name ("Stom-Pi") when opened from the drawer or after a pedalboard/bank
+    change, instead of switching to "Pedalboards" for the same screen. Other
+    pages still show their own title.
+
+ -- Dataforte <info@dataforte.fi>  Wed, 09 Dec 2026 10:00:00 +0200
+
+stom-pi-hmi (1.0.0-14) unstable; urgency=medium
+
+  * Information panel: the soundcard row shows the interface's channel counts
+    ("UMC204HD 192k · 2 in / 4 out") instead of the ALSA device name — read from
+    pcm0p/pcm0c hw_params while the card is open, or from the stream0 interface
+    capabilities when it is idle.
+
+ -- Dataforte <info@dataforte.fi>  Wed, 09 Dec 2026 09:00:00 +0200
+
 stom-pi-hmi (1.0.0-13) unstable; urgency=medium
 
   * New Information panel behind an info button in the AppBar (where the build

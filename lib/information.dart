@@ -61,7 +61,8 @@ Future<Map<String, String>> _readBuildInfo() async {
   return const {};
 }
 
-/// jackd's card (`ALSA_DEVICE` in `/etc/jackd/jackd.conf`) and its ALSA name.
+/// jackd's card (`ALSA_DEVICE` in `/etc/jackd/jackd.conf`) with its channel
+/// counts, e.g. `UMC204HD 192k · 2 in / 4 out`.
 Future<String> _readSoundcard() async {
   String? device;
   try {
@@ -70,20 +71,81 @@ Future<String> _readSoundcard() async {
     device = match?.group(1);
   } catch (_) {}
 
+  String? name;
+  int? card;
   try {
     final cards = await File('/proc/asound/cards').readAsString();
-    final re = RegExp(r'^\s*\d+\s+\[(\S+)\s*\]:\s*(\S+)\s*-\s*(.+)$', multiLine: true);
-    String? fallback;
+    final re = RegExp(r'^\s*(\d+)\s+\[(\S+)\s*\]:\s*(\S+)\s*-\s*(.+)$', multiLine: true);
     for (final match in re.allMatches(cards)) {
-      final short = match.group(1)!;
-      final name = match.group(3)!.trim();
-      if (device != null && short == device) return '$name (hw:$short)';
-      if (fallback == null && match.group(2)!.contains('USB')) fallback = '$name (hw:$short)';
+      final index = int.parse(match.group(1)!);
+      final short = match.group(2)!;
+      final title = match.group(4)!.trim();
+      if (device != null && short == device) {
+        card = index;
+        name = title;
+        break;
+      }
+      // first USB card as a fallback when jackd's device is not present
+      if (name == null && match.group(3)!.contains('USB')) {
+        card = index;
+        name = title;
+      }
     }
-    if (fallback != null) return fallback;
   } catch (_) {}
 
-  return device == null ? 'not detected' : '$device (not present)';
+  if (name == null) return device == null ? 'not detected' : '$device (not present)';
+
+  final counts = await _channelCounts(card!);
+  return counts == null ? name : '$name · $counts';
+}
+
+/// "2 in / 4 out" from the card's opened streams (falling back to the
+/// interface capabilities in `stream0` when nothing has it open).
+Future<String?> _channelCounts(int card) async {
+  final playback = await _hwParamsChannels('/proc/asound/card$card/pcm0p/sub0/hw_params') ??
+      await _streamChannels(card, 'Playback');
+  final capture = await _hwParamsChannels('/proc/asound/card$card/pcm0c/sub0/hw_params') ??
+      await _streamChannels(card, 'Capture');
+
+  if (playback == null && capture == null) return null;
+  final parts = <String>[];
+  if (capture != null) parts.add('$capture in');
+  if (playback != null) parts.add('$playback out');
+  return parts.join(' / ');
+}
+
+Future<int?> _hwParamsChannels(String path) async {
+  try {
+    return parseHwParamsChannels(await File(path).readAsString());
+  } catch (_) {
+    return null;
+  }
+}
+
+Future<int?> _streamChannels(int card, String section) async {
+  try {
+    return parseStreamChannels(await File('/proc/asound/card$card/stream0').readAsString(), section);
+  } catch (_) {
+    return null;
+  }
+}
+
+/// `channels: 4` from an ALSA `hw_params` file; null while the PCM is closed.
+int? parseHwParamsChannels(String hwParams) {
+  final match = RegExp(r'^channels:\s*(\d+)', multiLine: true).firstMatch(hwParams);
+  return match == null ? null : int.parse(match.group(1)!);
+}
+
+/// The first `Channels: N` inside the `Playback:` or `Capture:` block of an
+/// ALSA `stream0` file (the interface capabilities).
+int? parseStreamChannels(String stream, String section) {
+  final start = stream.indexOf('$section:');
+  if (start < 0) return null;
+  final rest = stream.substring(start + section.length + 1);
+  final next = RegExp(r'^\S', multiLine: true).firstMatch(rest);
+  final block = next == null ? rest : rest.substring(0, next.start);
+  final match = RegExp(r'Channels:\s*(\d+)').firstMatch(block);
+  return match == null ? null : int.parse(match.group(1)!);
 }
 
 Future<String> _readCpu() async {

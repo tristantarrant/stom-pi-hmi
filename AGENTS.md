@@ -345,8 +345,11 @@ files — no platform plugins:
   `debian/build-deb.sh` at package time (`version`, UTC `date`, `commit` from
   git when the tree has it); falls back to `lib/version.dart` and the binary's
   directory.
-- **soundcard**: `ALSA_DEVICE` from `/etc/jackd/jackd.conf` matched against
-  `/proc/asound/cards` (`UMC204HD 192k (hw:U192k)`).
+- **soundcard**: jackd's `ALSA_DEVICE` from `/etc/jackd/jackd.conf` matched
+  against `/proc/asound/cards`, plus the channel counts — `hw_params` of
+  `pcm0p`/`pcm0c` while the device is open, falling back to the interface
+  capabilities in `stream0` (`UMC204HD 192k · 2 in / 4 out`). The ALSA device
+  name itself is not shown.
 - **CPU**: `/sys/firmware/devicetree/base/model` plus `Platform.numberOfProcessors`
   (falls back to `/proc/cpuinfo`).
 - **RAM**: `MemTotal`/`MemAvailable` from `/proc/meminfo`.
