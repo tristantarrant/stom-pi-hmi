@@ -121,6 +121,8 @@ class _PiEdeUIState extends State<PiEdeUI> {
   final Widget qrWidget = Center(child: LocalAddressQRWidget());
   final _scaffoldKey = GlobalKey<ScaffoldState>();
   int _selectedWidget = 0;
+  /// AppBar title. The pedalboards view is the home screen and keeps the
+  /// product name; every other page shows its own title.
   String _title = appName;
 
   // Bank state. The id is whatever mod-ui uses in `pb <bank> <index>`; it is
@@ -245,7 +247,7 @@ class _PiEdeUIState extends State<PiEdeUI> {
         _activePedalboardIndex = event.index;
         _pedalboardChangeSerial++;
         _selectedWidget = 0;
-        _title = 'Pedalboards';
+        _title = appName;
       });
     });
 
@@ -256,7 +258,7 @@ class _PiEdeUIState extends State<PiEdeUI> {
       setState(() {
         _activePedalboardIndex = event.index;
         _selectedWidget = 0;
-        _title = 'Pedalboards';
+        _title = appName;
       });
     });
 
@@ -295,7 +297,7 @@ class _PiEdeUIState extends State<PiEdeUI> {
       _currentBankName = bank.title;
       _activePedalboardIndex = 0;
       _selectedWidget = 0; // Switch back to pedalboards view
-      _title = 'Pedalboards';
+      _title = appName;
     });
     hmiServer.setCurrentBank(_currentBankId);
   }
@@ -303,7 +305,7 @@ class _PiEdeUIState extends State<PiEdeUI> {
   void _onPedalboard() {
     setState(() {
       _selectedWidget = 0;
-      _title = 'Pedalboards';
+      _title = appName;
     });
   }
 
