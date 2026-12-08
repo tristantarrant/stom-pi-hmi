@@ -59,6 +59,22 @@ done
 install -d "$STAGE_DIR/usr/lib/stom-pi-hmi"
 cp -a "$BUILD_DIR"/. "$STAGE_DIR/usr/lib/stom-pi-hmi/"
 
+# Build stamp read by the HMI's Information panel (it sits next to the binary).
+# The commit only comes from git: this tree usually has no .git, and a stale
+# lib/version.dart would label the package with someone else's build.
+if [ -d "$PROJECT_DIR/.git" ]; then
+    COMMIT="$(git -C "$PROJECT_DIR" rev-parse --short HEAD 2>/dev/null || true)"
+    if [ -n "$COMMIT" ] && [ -n "$(git -C "$PROJECT_DIR" status --porcelain 2>/dev/null)" ]; then
+        COMMIT="$COMMIT-dirty"
+    fi
+fi
+{
+    echo "version=$VERSION"
+    echo "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    echo "commit=${COMMIT:-unknown}"
+} > "$STAGE_DIR/usr/lib/stom-pi-hmi/build-info"
+chmod 644 "$STAGE_DIR/usr/lib/stom-pi-hmi/build-info"
+
 install -D -m 755 "$SCRIPT_DIR/${PKG}.sh"      "$STAGE_DIR/usr/bin/${PKG}"
 install -D -m 644 "$SCRIPT_DIR/${PKG}.service" "$STAGE_DIR/usr/lib/systemd/system/${PKG}.service"
 install -D -m 644 "$SCRIPT_DIR/${PKG}.conf"    "$STAGE_DIR/etc/ld.so.conf.d/${PKG}.conf"

@@ -21,6 +21,16 @@ class _TunerWidgetState extends State<TunerWidget> {
   double _frequency = 0;
   int _cents = 0;
 
+  /// Set once any `ts` has arrived; false means the host is not streaming.
+  bool _gotTunerData = false;
+
+  /// Shown after a grace period when no `ts` has arrived yet.
+  bool _noData = false;
+
+  /// True when mod-ui refused to add its tuner plugin (usually missing gxtuner).
+  bool _unavailable = false;
+  Timer? _dataTimer;
+
   /// INPUT / REF FREQ / MUTE, the three settings the Dwarf exposes in its
   /// tuner menu. They start from the last value announced by the host.
   late int _input;
@@ -43,11 +53,36 @@ class _TunerWidgetState extends State<TunerWidget> {
     _subscribeToTuner();
     _subscribeToSettings();
     _subscribeToConnection();
+    _start();
+  }
+
+  void _start() {
+    final hmi = widget.hmiServer;
+    if (hmi == null) return;
+
+    _armDataTimer();
+
     // HMIServer remembers that the tuner is wanted and re-sends `tn` after a
     // reconnect (mod-ui's tuner plugin is host state and does not survive a
-    // mod-ui restart), so this only has to ask once.
-    widget.hmiServer?.tunerOn();
+    // mod-ui restart). Here we only surface an immediate host refusal.
+    hmi.tunerOn().then((ok) {
+      if (!mounted || ok || !hmi.connected) return;
+      setState(() {
+        _unavailable = true;
+      });
+    });
     _log.info('Tuner turned on');
+  }
+
+  void _armDataTimer() {
+    _dataTimer?.cancel();
+    _noData = false;
+    _dataTimer = Timer(const Duration(seconds: 3), () {
+      if (!mounted || _gotTunerData) return;
+      setState(() {
+        _noData = true;
+      });
+    });
   }
 
   void _subscribeToTuner() {
@@ -56,6 +91,8 @@ class _TunerWidgetState extends State<TunerWidget> {
 
     _tunerSubscription = hmi.onTuner.listen((event) {
       setState(() {
+        _gotTunerData = true;
+        _noData = false;
         _frequency = event.frequency;
         _note = event.note;
         _cents = event.cents;
@@ -98,13 +135,17 @@ class _TunerWidgetState extends State<TunerWidget> {
     if (hmi == null) return;
 
     _connectSubscription = hmi.onConnected.listen((_) {
-      // readings from the previous host session are stale
+      // readings from the previous host session are stale; the server resends
+      // `tn` for us, so wait for fresh data again.
       if (!mounted) return;
       setState(() {
         _frequency = 0;
         _note = '-';
         _cents = 0;
+        _gotTunerData = false;
+        _unavailable = false;
       });
+      _armDataTimer();
     });
   }
 
@@ -136,6 +177,7 @@ class _TunerWidgetState extends State<TunerWidget> {
 
   @override
   void dispose() {
+    _dataTimer?.cancel();
     _tunerSubscription?.cancel();
     _settingsSubscription?.cancel();
     _menuSubscription?.cancel();
@@ -289,6 +331,26 @@ class _TunerWidgetState extends State<TunerWidget> {
             color: Colors.grey.shade400,
           ),
         ),
+        if (_unavailable || (_noData && _note == '-')) ...[
+          const SizedBox(height: 10),
+          Text(
+            _unavailable
+                ? 'Tuner unavailable on the host'
+                : 'Waiting for tuner data from the host',
+            style: TextStyle(
+              fontSize: 16,
+              color: _unavailable ? Colors.orange : Colors.grey,
+            ),
+          ),
+          if (_unavailable)
+            const Padding(
+              padding: EdgeInsets.only(top: 4),
+              child: Text(
+                'check that the gxtuner plugin is installed (lv2ls | grep gxtuner)',
+                style: TextStyle(fontSize: 12, color: Colors.grey),
+              ),
+            ),
+        ],
         const SizedBox(height: 8),
         // Cents display
         Text(

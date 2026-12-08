@@ -10,13 +10,16 @@ import 'package:stom_pi_hmi/bypass.dart';
 import 'package:stom_pi_hmi/gpio_client.dart';
 import 'package:stom_pi_hmi/hmi_protocol.dart';
 import 'package:stom_pi_hmi/hmi_server.dart';
+import 'package:stom_pi_hmi/information.dart';
 import 'package:stom_pi_hmi/appliance.dart';
 import 'package:stom_pi_hmi/midi_settings.dart';
 import 'package:stom_pi_hmi/pedalboards.dart';
+import 'package:stom_pi_hmi/player.dart';
 import 'package:stom_pi_hmi/profiles.dart';
 import 'package:stom_pi_hmi/qr.dart';
 import 'package:stom_pi_hmi/version.dart';
 import 'package:stom_pi_hmi/snapshots.dart';
+import 'package:stom_pi_hmi/track_player.dart';
 import 'package:stom_pi_hmi/tuner.dart';
 
 
@@ -149,6 +152,12 @@ class _PiEdeUIState extends State<PiEdeUI> {
     super.initState();
     _loadBanks();
     _subscribeToHmiEvents();
+    // Load the saved output/volume selection and the JACK port list early, so
+    // the AppBar strip and the player page agree from the first frame.
+    TrackPlayer.instance.initialise();
+    // Starting a track with a known BPM moves the host tempo with it, so
+    // tempo-synced effects follow the backing track.
+    TrackPlayer.instance.onBpm = (bpm) => hmiServer.setTempo(bpm.toDouble());
   }
 
   /// Disk fallback so the bank picker is not empty before the host answers.
@@ -326,6 +335,13 @@ class _PiEdeUIState extends State<PiEdeUI> {
     });
   }
 
+  void _onPlayer() {
+    setState(() {
+      _selectedWidget = 9;
+      _title = 'Player';
+    });
+  }
+
   void _onBypass() {
     setState(() {
       _selectedWidget = 6;
@@ -487,6 +503,8 @@ class _PiEdeUIState extends State<PiEdeUI> {
         return MIDISettingsWidget(hmiServer: hmiServer);
       case 8:
         return ProfilesWidget(hmiServer: hmiServer);
+      case 9:
+        return const PlayerWidget();
       default:
         return const Center(child: Text('Unknown view'));
     }
@@ -509,14 +527,18 @@ class _PiEdeUIState extends State<PiEdeUI> {
           onPressed: () => _scaffoldKey.currentState?.openDrawer(),
         ),
         actions: [
-          Padding(
-            padding: const EdgeInsets.only(right: 8.0),
-            child: Center(
-              child: Text(
-                '$_currentBankName  [$gitCommit]',
-                style: const TextStyle(fontSize: 12, color: Colors.white70),
-              ),
+          _NowPlayingAction(onOpen: _onPlayer),
+          Center(
+            child: Text(
+              _currentBankName,
+              style: const TextStyle(fontSize: 12, color: Colors.white70),
             ),
+          ),
+          IconButton(
+            visualDensity: VisualDensity.compact,
+            tooltip: 'Information',
+            icon: const Icon(Icons.info_outline, size: 20),
+            onPressed: () => showInformation(context),
           ),
         ],
       ),
@@ -551,6 +573,15 @@ class _PiEdeUIState extends State<PiEdeUI> {
               onTap: () {
                 _closeDrawerIfOpen();
                 WidgetsBinding.instance.addPostFrameCallback((_) => _onTuner());
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.library_music),
+              title: const Text('Player'),
+              selected: _selectedWidget == 9,
+              onTap: () {
+                _closeDrawerIfOpen();
+                WidgetsBinding.instance.addPostFrameCallback((_) => _onPlayer());
               },
             ),
             ListTile(
@@ -611,6 +642,58 @@ class _PiEdeUIState extends State<PiEdeUI> {
           ],
         ),
       ),
+    );
+  }
+}
+
+/// Compact "now playing" strip in the AppBar: play/pause and stop stay
+/// reachable from every page, so the track can be handled without leaving the
+/// pedalboard you are editing.
+class _NowPlayingAction extends StatelessWidget {
+  const _NowPlayingAction({required this.onOpen});
+
+  final VoidCallback onOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: TrackPlayer.instance,
+      builder: (context, _) {
+        final player = TrackPlayer.instance;
+        final track = player.track;
+        if (track == null || player.state == PlayerState.stopped) {
+          return const SizedBox.shrink();
+        }
+        return Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            IconButton(
+              visualDensity: VisualDensity.compact,
+              tooltip: player.isPlaying ? 'Pause track' : 'Resume track',
+              icon: Icon(player.isPlaying ? Icons.pause : Icons.play_arrow, size: 20),
+              onPressed: () => player.isPlaying ? player.pause() : player.resume(),
+            ),
+            InkWell(
+              onTap: onOpen,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 170),
+                child: Text(
+                  track.title,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 12),
+                ),
+              ),
+            ),
+            IconButton(
+              visualDensity: VisualDensity.compact,
+              tooltip: 'Stop track',
+              icon: const Icon(Icons.stop, size: 20),
+              onPressed: player.stop,
+            ),
+            const SizedBox(width: 4),
+          ],
+        );
+      },
     );
   }
 }

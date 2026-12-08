@@ -21,6 +21,12 @@ lib/
 ├── banks.dart                 # Bank selection widget
 ├── bank_editor.dart           # Bank contents editor (add/remove/reorder/merge)
 ├── tuner.dart                 # Chromatic tuner widget
+├── information.dart           # Information panel (version/build/card/CPU/RAM)
+├── player.dart                # Backing-track player page
+├── track_player.dart          # GStreamer pipeline: play/count-in/outputs
+├── track.dart                 # Track scan, BPM tags, container duration
+├── count_in.dart              # 4-beat click WAV generator
+├── gst.dart                   # Minimal GStreamer FFI bindings
 ├── snapshots.dart             # Snapshot management widget
 ├── transport.dart             # Tempo/transport control widget
 ├── bypass.dart                # Quick bypass and channel bypass widget
@@ -48,6 +54,15 @@ lib/
   and an echo for `say`. The app queues its own requests FIFO (`_pending` in
   `hmi_server.dart`) and routes the reply by command, so `b`/`p`/`ssg`
   listings can be consumed
+- Reply status for app → host commands: **`1` = done, `0` = refused**, and a
+  negative number for a real error code. mod-ui formats the result of its HMI
+  callbacks with `%d` (`mod/hmi.py`, `_callback`) and those callbacks are
+  Python booleans, so a success goes out as `r 1 …` (with the payload after it
+  for listings) and `callback(False)` as a bare `r 0`. `HmiReply.ok` is
+  therefore `status > 0`; treating `0` as success hides every refusal. This is
+  the opposite polarity from the acknowledgements the app itself sends for
+  host → device commands (`r 0`, like the reference firmware), which mod-ui
+  only reads for `boolean` commands it does not act on
 - Free-text fields are wrapped in double quotes by mod-ui's `normalize_for_hw()`
   (ascii, upper case, 31 chars), so payloads must be split with
   `tokenizeHmi()`, never `split(' ')`
@@ -80,6 +95,13 @@ when the old `pi-ede` branch was retired, and restored on top of it):
   - mod-ui resolves the block name as the pedalboard writes it (`ratatouille`),
     also accepting `/graph/…`, `<…>` and resolved file URIs, then hands off to
     its own `param_set`, so the web UI sees the change too
+  - `:bypass` is the virtual port every instance has and mod-ui special-cases it
+    into `Host.bypass()` (`1` = bypassed). That is what the pedal editor's power
+    button sends: it goes through mod-host's `bypass` command, updates
+    `pluginData['bypassed']` (the value the saved board writes as
+    `ingen:enabled`) and notifies the web UI. A raw `param_set … :bypass` would
+    only mute the plugin for the current session and leave the saved state
+    stale, so keep routing it through `bypass()`
 - `fps` (CMD_FILE_PARAM_SET): load a file into a plugin parameter
   - Format: `fps <instance> <param_uri> <file_path>`
   - For atom:Path parameters (samples, IRs, neural models); paths with spaces
@@ -256,6 +278,78 @@ the bank entry change.
 | 6 | BypassWidget | volume_off | Quick/channel bypass |
 | 7 | MIDISettingsWidget | piano | MIDI clock settings |
 | 8 | ProfilesWidget | person | User profiles |
+| 9 | PlayerWidget | library_music | Backing-track player (outside the pedalboard) |
+
+## Backing-track player (player.dart + track_player.dart)
+A practice/backing-track player that is **orthogonal to the pedalboard**: it
+does not go through mod-host, so switching pedalboards, editing parameters or
+reloading a board cannot stop or glitch it. The AppBar strip (play/pause/stop)
+stays reachable from every page.
+
+- **Audio path**: a GStreamer pipeline built and driven over Dart FFI
+  (`gst.dart`). flutter-pi already links libgstreamer (it implements the
+  `audioplayers`/`video_player` plugins with it), so no rebuild is needed — but
+  the `audioplayers` plugin itself is not used: it hardcodes `playbin` +
+  `autoaudiosink`, which gives no way to pick the sink's ports or to make the
+  count-in seamless.
+- **Outputs**: `jackaudiosink name=jacksink client-name="stom-pi-player"
+  connect=none`; the player then rewires
+  `stom-pi-player:out_jacksink_1|2` with `jack_connect`: it first drops the
+  client's existing connections (`jack_lsp -c` → `jack_disconnect`) so a
+  selection is applied exactly and toggling is idempotent, then connects every
+  selected `system:playback_*` pair (fan-out when several are on) and logs the
+  resulting routing at INFO. Pairs are enumerated from `jack_lsp` at runtime
+  (`1+2`, `3+4`, …), so a 4-out interface exposes both pairs and a 2-out one
+  only `1+2`; the interface must be opened with enough JACK playback channels
+  for the second pair to exist (`hw_params` shows 4 for the UMC204HD).
+  Selection and volume persist in `~/.config/stom-pi-hmi/player.json`.
+- **Count-in**: when the track has a BPM, `count_in.dart` generates a bar of
+  four clicks (accent on 1) as a 48 kHz stereo WAV exactly four beats long, and
+  the pipeline joins it to the track with `concat` — one stream, so the track
+  starts on the next downbeat with no gap. No BPM → straight playback.
+- **BPM sources**: `<file>.bpm` sidecar, ID3v2 `TBPM` (MP3), the `BPM`/`TBPM`
+  Vorbis comment of FLAC and of Ogg (Opus `OpusTags` and Vorbis
+  `\x03vorbis`), integer or float ("87.50"), then the file name (`[120]`,
+  `120bpm`, `_120_`).
+- **Host tempo**: with the page's "Set host BPM from the track" switch on
+  (default), starting a track calls `c <MENU_ID_TEMPO> <bpm>`, i.e. mod-ui's
+  `set_transport_bpm`, so tempo-synced effects follow the backing track. The
+  player itself stays transport-agnostic: `main.dart` injects
+  `TrackPlayer.onBpm`, and `applyTrackBpm()` only fires for a track that has a
+  BPM. mod-ui does **not** echo a tempo change that came from the HMI
+  (`hmi_menu_set_tempo_bpm` passes `sendHMI=False`), so `HMIServer.setTempo`
+  announces the new value through `onMenuItem` itself (same for beats-per-bar
+  and play status, and only when the command was actually queued) — otherwise
+  the pedalboard BPM chip and the transport page keep the old number.
+- **Position/duration**: `concat` reports the *current segment* position and
+  duration, so the player keeps its own `Stopwatch` for the progress bar and
+  probes the track's duration once with a short `fakesink` preroll.
+- Tracks are browsed read-only from `$MOD_USER_FILES_DIR/Audio Tracks`
+  (`track.dart`, recursive; the web UI's file picker uses the same folder).
+- Runtime deps in the Pi package: `gstreamer1.0-plugins-base/-good/-ugly`
+  (jack sink, FLAC, MP3) and `jack-example-tools` (`jack_connect` /
+  `jack_disconnect`). The unit sets `LimitMEMLOCK=infinity` and
+  `LimitRTPRIO=95`: without them the JACK client that `jack_connect` opens
+  prints "Cannot lock down ... memory area" and connections can be refused.
+- Tests: `test/count_in_test.dart`, `test/track_meta_test.dart`,
+  `test/track_player_test.dart`, and `test/gst_pipeline_smoke_test.dart` (which
+  runs the real pipeline into `fakesink` when libgstreamer is present).
+
+## Information panel (information.dart)
+The AppBar's info button opens a data-driven dialog (`InformationPanel`, also
+constructible with a `SystemInfo` for tests) listing, with monochrome icons:
+version, build date, detected soundcard, CPU and RAM. Everything is read from
+files — no platform plugins:
+
+- **version / build date**: `/usr/lib/stom-pi-hmi/build-info`, written by
+  `debian/build-deb.sh` at package time (`version`, UTC `date`, `commit` from
+  git when the tree has it); falls back to `lib/version.dart` and the binary's
+  directory.
+- **soundcard**: `ALSA_DEVICE` from `/etc/jackd/jackd.conf` matched against
+  `/proc/asound/cards` (`UMC204HD 192k (hw:U192k)`).
+- **CPU**: `/sys/firmware/devicetree/base/model` plus `Platform.numberOfProcessors`
+  (falls back to `/proc/cpuinfo`).
+- **RAM**: `MemTotal`/`MemAvailable` from `/proc/meminfo`.
 
 ## Dependencies
 
@@ -265,6 +359,7 @@ Key packages:
 - `ffi` - FFI for system calls (shutdown)
 - `network_info_plus` - Network info for QR widget
 - `qr_flutter` - QR code generation
+- `ffi` - GStreamer bindings for the backing-track player
 
 ### PedalboardsWidget (pedalboards.dart)
 - Pedalboard switcher with PageView (swipe to change pedalboard)
@@ -397,6 +492,31 @@ ssh pi@tatooine "journalctl -u mod-ui -f"        # Check mod-ui logs
   `hmi_set_tuner_ref_freq`, which make mod-ui push `ti`/`tr` right after
   `boot`; `tuner_input_save` persists the input choice. Without that
   descriptor the page would fall back to input 1 / 440 Hz.
+- If the tuner shows nothing: the page prints "Waiting for tuner data from the
+  host" after 3 s without a `ts`, and "Tuner unavailable on the host" when the
+  `tn` reply is a refusal (status `0`). `tn` failures are logged too. `RX: ts …`
+  is sampled once per second in the journal (`MOD_HMI_TRACE=1` logs every one).
+  `effect_9994:in` must exist and be connected from the selected
+  `system:capture_1|2`; the INPUT button selects the raw input, so a guitar on
+  input 2 with the default IN 1 shows nothing.
+- The `tn` switch is mod-ui's `TUNER_URI`, which upstream is `urn:mod:gxtuner`
+  (`urn:mod:tuna` with `MOD_TUNER_PLUGIN=tuna`). Those URIs only exist on MOD
+  hardware, whose build renames the bundle; a distribution with the upstream
+  bundles installed has just `http://guitarix.sourceforge.net/plugins/gxtuner#tuner`
+  (`http://gareus.org/oss/lv2/tuna#mod`). `mod/host.py` therefore resolves the
+  URI against what is installed (`get_installed_uri()`, same `in`/`FREQ` port
+  symbols) and logs an INFO line when it falls back, otherwise `add` fails with
+  mod-host's *can't get plugin* (visible in `journalctl -u jackd-modhost`) and
+  the page stays empty. Check with `LV2_PATH=… lv2ls | grep -i -E 'gxtuner|tuna'`
+- The same resolver covers the MIDI clock sender: the HMI's "send MIDI clock"
+  adds `urn:mod:mclk` (instance 9993), which resolves to x42's
+  `http://gareus.org/oss/lv2/mclk` — same atom MIDI output port `mclk`. Beyond
+  the URI, the upstream build free-runs at its `bpm` port (`sync` 0), so
+  `hmi_menu_set_send_midi_clk_on` also sends `param_set 9993 sync 1`: mod-host
+  is the JACK timebase master and feeds `time:Position` to plug-ins that
+  support it, so the outgoing clock follows the pedalboard tempo/transport
+  instead of a fixed 120 BPM. The journal logs `[host] MIDI clock sender: …`
+  when the menu item is switched on; a refused add is logged too.
 - Snapshots, banks and pedalboard lists are never pushed by mod-ui: they are
   request/response (`ssg`/`b`/`p` + the `r` payload). The app also reads
   `snapshots.json` and `banks.json` from disk for content (names, bundles), but

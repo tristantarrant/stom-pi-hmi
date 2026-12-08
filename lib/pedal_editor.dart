@@ -27,6 +27,40 @@ class PedalEditorWidget extends StatefulWidget {
 class _PedalEditorWidgetState extends State<PedalEditorWidget> {
   String? _selectedPortSymbol;
 
+  /// Local view of the pedal's bypass state. mod-ui has no HMI message for a
+  /// bypass change, so the editor starts from the saved state
+  /// (`ingen:enabled`, i.e. `pedal.enabled`) and tracks its own toggles; the
+  /// saved TTL picks them up through `pluginData['bypassed']`.
+  late bool _bypassed;
+
+  @override
+  void initState() {
+    super.initState();
+    _bypassed = !widget.pedal.enabled;
+  }
+
+  @override
+  void didUpdateWidget(PedalEditorWidget oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // Another pedal was opened in the same editor: start from its state.
+    if (oldWidget.pedal.instanceName != widget.pedal.instanceName) {
+      _bypassed = !widget.pedal.enabled;
+    }
+  }
+
+  void _toggleBypass() {
+    final bypassed = !_bypassed;
+    setState(() {
+      _bypassed = bypassed;
+    });
+    _log.info('${bypassed ? 'Bypassing' : 'Enabling'} ${widget.pedal.instanceName}');
+    // `:bypass` is mod-ui's virtual control port for the instance (1 =
+    // bypassed); mod-ui turns it into mod-host's `bypass` command and records
+    // it as `ingen:enabled` when the board is saved.
+    widget.hmiServer
+        ?.setParameter(widget.pedal.instanceName, ':bypass', bypassed ? 1 : 0);
+  }
+
   void _selectPort(String? symbol) {
     setState(() {
       _selectedPortSymbol = _selectedPortSymbol == symbol ? null : symbol;
@@ -147,16 +181,34 @@ class _PedalEditorWidgetState extends State<PedalEditorWidget> {
               children: [
                 Text(
                   pedal.label ?? pedal.instanceName,
-                  style: Theme.of(context).textTheme.titleMedium,
+                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                        color: _bypassed ? Colors.grey : null,
+                      ),
                   overflow: TextOverflow.ellipsis,
                 ),
-                if (pedal.brand != null)
+                if (_bypassed)
+                  Text(
+                    'BYPASSED',
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: Colors.orange,
+                          fontWeight: FontWeight.bold,
+                        ),
+                  )
+                else if (pedal.brand != null)
                   Text(
                     pedal.brand!,
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
               ],
             ),
+          ),
+          IconButton(
+            icon: Icon(
+              Icons.power_settings_new,
+              color: _bypassed ? Colors.orange : Colors.green,
+            ),
+            onPressed: _toggleBypass,
+            tooltip: _bypassed ? 'Pedal bypassed - tap to enable' : 'Pedal on - tap to bypass',
           ),
           IconButton(
             icon: const Icon(Icons.save),

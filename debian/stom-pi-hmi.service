@@ -6,6 +6,11 @@ Wants=stom-pi.service
 [Service]
 Type=simple
 User=stom-pi
+# jack_connect (the player's output routing) opens a JACK client; without a
+# memlock allowance JACK prints "Cannot lock down ... memory area" and the
+# client can be refused. jackd itself runs with the same limits.
+LimitMEMLOCK=infinity
+LimitRTPRIO=95
 Environment=HOME=/var/lib/stom-pi
 Environment=XDG_CONFIG_HOME=/var/lib/stom-pi/.config
 Environment=XDG_DATA_HOME=/var/lib/stom-pi/.local/share

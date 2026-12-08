@@ -186,8 +186,13 @@ class HmiReply {
 
   const HmiReply(this.status, this.data);
 
-  /// `true` when mod-ui accepted the command (`r 0 …`).
-  bool get ok => status >= 0;
+  /// `true` when mod-ui accepted the command (`r 1 [data]`).
+  ///
+  /// mod-ui formats the command callback's result with `%d`, and its HMI
+  /// callbacks are Python booleans: success is `1`, refusal is `0` (error
+  /// codes such as `-1` pass through). A missing/unknown command answers
+  /// `not found`, which `_handleResponse` maps to -1.
+  bool get ok => status > 0;
 
   /// No host was connected when the command was queued.
   static const notConnected = HmiReply(-100, '');
@@ -348,8 +353,22 @@ class HMIServer {
   /// and reply is logged at INFO except the high-rate `ts` stream.
   bool get _traceWire => Platform.environment['MOD_HMI_TRACE'] == '1';
 
+  DateTime? _lastTunerLog;
+
   void _logRx(String message) {
-    if (_traceWire || !message.startsWith('${HMIProtocol.CMD_TUNER} ')) {
+    if (!message.startsWith('${HMIProtocol.CMD_TUNER} ')) {
+      log.info('RX: $message');
+      return;
+    }
+
+    // Tuner telemetry is high-rate. With tracing log every message; otherwise
+    // sample one per second so the journal proves `ts` is flowing without a
+    // flood.
+    final now = DateTime.now();
+    if (_traceWire ||
+        _lastTunerLog == null ||
+        now.difference(_lastTunerLog!) > const Duration(seconds: 1)) {
+      _lastTunerLog = now;
       log.info('RX: $message');
     } else {
       log.fine('RX: $message');
@@ -681,11 +700,16 @@ class HMIServer {
     }
     if (_tunerWanted) {
       log.info("Reconnected with the tuner open, re-requesting it");
-      _send(HMIProtocol.CMD_TUNER_ON);
+      _request(HMIProtocol.CMD_TUNER_ON).then((reply) {
+        if (!reply.ok) {
+          log.warning("Tuner could not be started after reconnect: $reply "
+              '(is the gxtuner plugin installed?)');
+        }
+      });
     } else if (_tunerNeedsOff) {
       log.info("Reconnected, making sure the host tuner is off");
       _tunerNeedsOff = false;
-      _send(HMIProtocol.CMD_TUNER_OFF);
+      _request(HMIProtocol.CMD_TUNER_OFF);
     }
   }
 
@@ -751,7 +775,7 @@ class HMIServer {
       request.reply!.complete(HmiReply(status, data));
     }
 
-    if (status < 0) {
+    if (status <= 0) {
       log.warning("${request.command} failed with status $status");
       return;
     }
@@ -1427,11 +1451,19 @@ class HMIServer {
 
   /// Turn the tuner on (`tn`): mod-ui adds its tuner plugin and starts
   /// streaming `ts`; the state is re-applied after a reconnect.
-  void tunerOn() {
+  ///
+  /// Returns false when the host refused or could not add the tuner (usually
+  /// the gxtuner plugin missing); no `ts` will arrive in that case.
+  Future<bool> tunerOn() async {
     _tunerWanted = true;
     _tunerNeedsOff = false;
     log.info("Turning tuner on");
-    _send(HMIProtocol.CMD_TUNER_ON);
+    final reply = await _request(HMIProtocol.CMD_TUNER_ON);
+    if (!reply.ok) {
+      log.warning("Tuner could not be started: $reply "
+          '(is the gxtuner plugin installed? check `lv2ls | grep gxtuner`)');
+    }
+    return reply.ok;
   }
 
   /// Turn the tuner off (`tf`). If the command cannot be delivered it is
@@ -1518,25 +1550,45 @@ class HMIServer {
   ///
   /// `c` is typed `[int, int]` on the host: a value sent as `120.0` is rejected
   /// as a bad argument, so doubles are rounded here.
-  void setMenuItem(int menuId, dynamic value) {
+  bool setMenuItem(int menuId, dynamic value) {
     final intValue = value is double ? value.round() : (value as num).toInt();
     log.info("Setting menu item $menuId to $intValue");
-    _send('${HMIProtocol.CMD_MENU_ITEM_CHANGE} $menuId $intValue');
+    return _send('${HMIProtocol.CMD_MENU_ITEM_CHANGE} $menuId $intValue');
+  }
+
+  /// Announces a menu item we just changed ourselves.
+  ///
+  /// mod-ui does not echo a tempo/BPM-bar/play change that came from the HMI
+  /// (`hmi_menu_set_tempo_bpm` passes `sendHMI=False`), so without this the
+  /// screens that mirror the host state — the pedalboard BPM chip, the
+  /// transport page — would keep showing the previous value until something
+  /// else pushed one.
+  void _announceMenuItem(int menuId, int value) {
+    if (_menuItemController.isClosed) return;
+    _menuItemController.add(MenuItemEvent(menuId, value));
   }
 
   /// Set tempo BPM
   void setTempo(double bpm) {
-    setMenuItem(HMIProtocol.MENU_ID_TEMPO, bpm);
+    final value = bpm.round();
+    if (setMenuItem(HMIProtocol.MENU_ID_TEMPO, bpm)) {
+      _announceMenuItem(HMIProtocol.MENU_ID_TEMPO, value);
+    }
   }
 
   /// Set beats per bar
   void setBeatsPerBar(int beats) {
-    setMenuItem(HMIProtocol.MENU_ID_BEATS_PER_BAR, beats);
+    if (setMenuItem(HMIProtocol.MENU_ID_BEATS_PER_BAR, beats)) {
+      _announceMenuItem(HMIProtocol.MENU_ID_BEATS_PER_BAR, beats);
+    }
   }
 
   /// Set play status (0=stopped, 1=playing)
   void setPlayStatus(bool playing) {
-    setMenuItem(HMIProtocol.MENU_ID_PLAY_STATUS, playing ? 1 : 0);
+    final value = playing ? 1 : 0;
+    if (setMenuItem(HMIProtocol.MENU_ID_PLAY_STATUS, value)) {
+      _announceMenuItem(HMIProtocol.MENU_ID_PLAY_STATUS, value);
+    }
   }
 
   /// Bypass both channels (menu items 11 and 12 are per-channel true bypass;

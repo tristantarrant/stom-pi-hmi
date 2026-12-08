@@ -48,7 +48,7 @@ class Wire {
   }
 
   /// Answer the host's one-in-flight command with `r <status> [data]`.
-  void reply([int status = 0, String? data]) =>
+  void reply([int status = 1, String? data]) =>
       send(data == null ? '${HMIProtocol.CMD_RESPONSE} $status'
           : '${HMIProtocol.CMD_RESPONSE} $status $data');
 
@@ -311,13 +311,31 @@ void main() {
 
       final saved = hmi.savePedalboard();
       expect(await wire.next(), HMIProtocol.CMD_PEDALBOARD_SAVE);
-      wire.reply(0);
+      wire.reply(1);
       expect(await saved, isTrue);
 
       final failed = hmi.savePedalboard();
       expect(await wire.next(), HMIProtocol.CMD_PEDALBOARD_SAVE);
       wire.reply(-1);
       expect(await failed, isFalse);
+    });
+
+    test('a plain "r 0" reply is a refusal', () async {
+      final wire = await connect();
+      expect(await wire.next(), HMIProtocol.CMD_TUNER_OFF);
+      wire.reply();
+
+      // mod-ui formats its HMI callbacks' boolean result with %d: 1 = done,
+      // 0 = refused (error codes such as -1 pass through).
+      final on = hmi.tunerOn();
+      expect(await wire.next(), HMIProtocol.CMD_TUNER_ON);
+      wire.reply(0);
+      expect(await on, isFalse);
+
+      final saved = hmi.savePedalboard();
+      expect(await wire.next(), HMIProtocol.CMD_PEDALBOARD_SAVE);
+      wire.reply(0);
+      expect(await saved, isFalse);
     });
 
     test('savePedalboard fails without a host', () async {
@@ -334,7 +352,7 @@ void main() {
 
       final saved = hmi.savePedalboardAs('My "Board"');
       expect(await wire.next(), '${HMIProtocol.CMD_PEDALBOARD_SAVE_AS} My Board');
-      wire.reply(0);
+      wire.reply(1);
       expect(await saved, isTrue);
 
       final duplicate = hmi.savePedalboardAs('Taken');
@@ -355,7 +373,7 @@ void main() {
 
       final created = hmi.createBank('My "Bank"');
       expect(await wire.next(), '${HMIProtocol.CMD_BANK_NEW} My Bank');
-      wire.reply(0);
+      wire.reply(1);
       expect(await created, isTrue);
 
       final duplicate = hmi.createBank('Taken');
@@ -371,7 +389,7 @@ void main() {
 
       final deleted = hmi.deleteBank(5);
       expect(await wire.next(), '${HMIProtocol.CMD_BANK_DELETE} 5');
-      wire.reply(0, '2');
+      wire.reply(1, '2');
       expect(await deleted, isTrue);
 
       expect(await hmi.deleteBank(-1), isFalse);
@@ -385,7 +403,7 @@ void main() {
 
       final added = hmi.addPedalboardsToBank(3, 1, [2, 0, 2, -1]);
       expect(await wire.next(), '${HMIProtocol.CMD_ADD_PBS_TO_BANK} 3 1 0 2');
-      wire.reply(0);
+      wire.reply(1);
       expect(await added, isTrue);
 
       expect(await hmi.addPedalboardsToBank(3, 1, const []), isFalse);
@@ -399,7 +417,7 @@ void main() {
 
       final merged = hmi.mergeBanksIntoBank(3, [5, 1, 5]);
       expect(await wire.next(), '${HMIProtocol.CMD_ADD_PBS_TO_BANK} 3 -1 1 5');
-      wire.reply(0);
+      wire.reply(1);
       expect(await merged, isTrue);
     });
 
@@ -410,16 +428,93 @@ void main() {
 
       final removed = hmi.removePedalboardFromBank(3, 4);
       expect(await wire.next(), '${HMIProtocol.CMD_PEDALBOARD_DELETE} 3 4');
-      wire.reply(0);
+      wire.reply(1);
       expect(await removed, isTrue);
 
       final moved = hmi.reorderPedalboardInBank(3, 4, 1);
       expect(await wire.next(), '${HMIProtocol.CMD_REORDER_PBS_IN_BANK} 3 4 1');
-      wire.reply(0);
+      wire.reply(1);
       expect(await moved, isTrue);
 
       expect(await hmi.reorderPedalboardInBank(3, 2, 2), isFalse);
       await wire.expectSilence();
+    });
+  });
+
+  group('host tempo', () {
+    test('setTempo writes c and announces the change locally', () async {
+      final wire = await connect();
+      expect(await wire.next(), HMIProtocol.CMD_TUNER_OFF);
+      wire.reply();
+
+      final events = <MenuItemEvent>[];
+      final sub = hmi.onMenuItem.listen(events.add);
+
+      hmi.setTempo(70);
+      expect(await wire.next(),
+          '${HMIProtocol.CMD_MENU_ITEM_CHANGE} ${HMIProtocol.MENU_ID_TEMPO} 70');
+      await Future<void>.delayed(Duration.zero);
+
+      // mod-ui does not echo it (sendHMI=False), so the app must tell its own
+      // screens or the BPM display keeps the old value.
+      expect(events, hasLength(1));
+      expect(events.single.menuId, HMIProtocol.MENU_ID_TEMPO);
+      expect(events.single.value, 70);
+
+      await sub.cancel();
+    });
+
+    test('beats per bar and play status are announced too', () async {
+      final wire = await connect();
+      expect(await wire.next(), HMIProtocol.CMD_TUNER_OFF);
+      wire.reply();
+
+      final events = <MenuItemEvent>[];
+      final sub = hmi.onMenuItem.listen(events.add);
+
+      hmi.setBeatsPerBar(3);
+      expect(await wire.next(),
+          '${HMIProtocol.CMD_MENU_ITEM_CHANGE} ${HMIProtocol.MENU_ID_BEATS_PER_BAR} 3');
+      hmi.setPlayStatus(true);
+      expect(await wire.next(),
+          '${HMIProtocol.CMD_MENU_ITEM_CHANGE} ${HMIProtocol.MENU_ID_PLAY_STATUS} 1');
+      await Future<void>.delayed(Duration.zero);
+
+      expect(events.map((e) => e.menuId), [
+        HMIProtocol.MENU_ID_BEATS_PER_BAR,
+        HMIProtocol.MENU_ID_PLAY_STATUS,
+      ]);
+      expect(events.last.value, 1);
+
+      await sub.cancel();
+    });
+
+    test('no announcement when disconnected', () async {
+      final events = <MenuItemEvent>[];
+      final sub = hmi.onMenuItem.listen(events.add);
+
+      hmi.setTempo(70);
+      await Future<void>.delayed(Duration.zero);
+      expect(events, isEmpty);
+
+      await sub.cancel();
+    });
+  });
+
+  group('parameter setting', () {
+    test('setParameter sends cps, including the virtual :bypass port', () async {
+      final wire = await connect();
+      expect(await wire.next(), HMIProtocol.CMD_TUNER_OFF);
+      wire.reply();
+
+      hmi.setParameter('ratatouille', 'gain', 3.5);
+      expect(await wire.next(),
+          '${HMIProtocol.CMD_CONTROL_PARAM_SET} ratatouille gain 3.5');
+
+      // 1 = bypassed; mod-ui turns this into its bypass command.
+      hmi.setParameter('ratatouille', ':bypass', 1);
+      expect(await wire.next(),
+          '${HMIProtocol.CMD_CONTROL_PARAM_SET} ratatouille :bypass 1.0');
     });
   });
 
@@ -432,14 +527,14 @@ void main() {
       final result = hmi.listPedalboards(4);
 
       expect(await wire.next(), '${HMIProtocol.CMD_PEDALBOARDS} 4 0 4');
-      final first = StringBuffer('r 0 12 0 9');
+      final first = StringBuffer('r 1 12 0 9');
       for (var i = 0; i < 9; i++) {
         first.write(' "PB $i" ${i + 1}');
       }
       wire.send(first.toString());
 
       expect(await wire.next(), '${HMIProtocol.CMD_PEDALBOARDS} 1 8 4');
-      final second = StringBuffer('r 0 12 5 12');
+      final second = StringBuffer('r 1 12 5 12');
       for (var i = 5; i < 12; i++) {
         second.write(' "PB $i" ${i + 1}');
       }
@@ -522,7 +617,7 @@ void main() {
       expect(await wire.next(), '${HMIProtocol.CMD_RESPONSE} 0');
       // The handler then refreshes the list (the load has finished at this point).
       expect(await wire.next(), '${HMIProtocol.CMD_SNAPSHOTS} 4 0');
-      wire.reply(0, '0 0 0');
+      wire.reply(1, '0 0 0');
       await Future<void>.delayed(const Duration(milliseconds: 20));
 
       expect(events, isNotEmpty);

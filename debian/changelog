@@ -1,3 +1,116 @@
+stom-pi-hmi (1.0.0-13) unstable; urgency=medium
+
+  * New Information panel behind an info button in the AppBar (where the build
+    hash used to sit): version, build date, detected soundcard, CPU and RAM,
+    each with a monochrome icon. Values come from files only — the build stamp
+    the package installs next to the binary, jackd's ALSA_DEVICE and
+    /proc/asound/cards, /proc/device-tree/model and /proc/meminfo.
+  * debian/build-deb.sh writes that build stamp (version from the changelog,
+    UTC build date, commit from git when the tree has it).
+
+ -- Dataforte <info@dataforte.fi>  Tue, 08 Dec 2026 19:30:00 +0200
+
+stom-pi-hmi (1.0.0-12) unstable; urgency=medium
+
+  * Wi-Fi page: draw the QR code on a white card with a proper quiet zone
+    (black modules), instead of black modules straight onto the dark theme —
+    it was unreadable by scanners. Larger symbol (220 px) and the URL is shown
+    selectable below it.
+  * Wi-Fi page: when the appliance has no Wi-Fi address, say so with a Retry
+    button instead of encoding "http://null:8888"; a failed lookup no longer
+    throws out of the page.
+
+ -- Dataforte <info@dataforte.fi>  Tue, 08 Dec 2026 18:30:00 +0200
+
+stom-pi-hmi (1.0.0-11) unstable; urgency=medium
+
+  * Player outputs: dropping the "All" chip (toggling the pairs does the same),
+    and apply the selection deterministically: the player first disconnects its
+    own sink ports (`jack_lsp -c` -> `jack_disconnect`) and then connects the
+    chosen `system:playback_*` pairs, so switching pairs is idempotent and the
+    routing is logged at INFO ("Player JACK connections: ...").
+  * The HMI unit now grants LimitMEMLOCK=infinity / LimitRTPRIO=95: the
+    `jack_connect` client it spawns was printing "Cannot lock down ... memory
+    area" (JACK client creation needs mlock) and connections could be refused.
+
+ -- Dataforte <info@dataforte.fi>  Tue, 08 Dec 2026 17:30:00 +0200
+
+stom-pi-hmi (1.0.0-10) unstable; urgency=medium
+
+  * Fix the BPM display after the player syncs the host tempo: mod-ui does not
+    echo `c <MENU_ID_TEMPO>` back to the HMI (`hmi_menu_set_tempo_bpm` uses
+    sendHMI=False), so the pedalboard BPM chip and the transport page kept
+    showing the previous value. `HMIServer.setTempo` / `setBeatsPerBar` /
+    `setPlayStatus` now announce the change locally through `onMenuItem`
+    (only when the command was queued), so every screen follows immediately.
+
+ -- Dataforte <info@dataforte.fi>  Tue, 08 Dec 2026 16:00:00 +0200
+
+stom-pi-hmi (1.0.0-9) unstable; urgency=medium
+
+  * Player: read the BPM from Ogg/Opus tags (ffmpeg writes `BPM=...` in the
+    `OpusTags` packet), and accept float values ("87.50") in any comment or
+    ID3 frame. An .opus backing track now gets its count-in and can drive the
+    host tempo.
+  * Player page: compact the right-hand panel so it fits the 480 px screen
+    without scrolling, and rename the switch to "Sync host BPM" (no sublabel).
+
+ -- Dataforte <info@dataforte.fi>  Tue, 08 Dec 2026 14:30:00 +0200
+
+stom-pi-hmi (1.0.0-8) unstable; urgency=medium
+
+  * Player: with "Set host BPM from the track" enabled (default), starting a
+    track sends its BPM to mod-ui (`c <MENU_ID_TEMPO> <bpm>` →
+    set_transport_bpm), so tempo-synced effects follow the backing track. The
+    switch lives on the Player page and is persisted with the volume/outputs.
+
+ -- Dataforte <info@dataforte.fi>  Tue, 08 Dec 2026 12:00:00 +0200
+
+stom-pi-hmi (1.0.0-7) unstable; urgency=medium
+
+  * New backing-track player, orthogonal to the pedalboard: a GStreamer
+    pipeline driven over Dart FFI plays straight into JACK (own client, own
+    ports, no mod-host), so switching pedalboards or editing parameters cannot
+    disturb it. New "Player" drawer page plus a now-playing strip in the AppBar
+    (play/pause/stop from any page).
+  * Output selection: the player feeds `system:playback_*` pairs chosen from
+    what the interface exposes (1+2, 3+4, … and "All" = fan-out); the choice
+    and the volume persist in ~/.config/stom-pi-hmi/player.json.
+  * Count-in: when the track carries a BPM (ID3 TBPM, FLAC/Ogg BPM, a .bpm
+    sidecar or the file name) a four-click bar is generated and joined to the
+    track with GStreamer's concat, so the track starts exactly on the next
+    downbeat. No BPM means straight playback.
+  * Tracks are browsed read-only from the shared `Audio Tracks` user folder.
+    New package dependencies: gstreamer1.0-plugins-base/-good/-ugly and
+    jack-example-tools (jack_connect).
+
+ -- Dataforte <info@dataforte.fi>  Tue, 08 Dec 2026 10:00:00 +0200
+
+stom-pi-hmi (1.0.0-6) unstable; urgency=medium
+
+  * Pedal editor: add a per-pedal bypass button (power icon in the header). It
+    sends `cps <instance> :bypass <1|0>`, the virtual port every instance has,
+    and the title shows BYPASSED in orange while the pedal is off. The state
+    starts from `ingen:enabled` in the board TTL.
+  * Needs mod-ui 0.1.4 or newer for the bypass to persist: older builds passed
+    `:bypass` to mod-host's raw `param_set`, which mutes the plugin but leaves
+    `pluginData['bypassed']` (and therefore the saved `ingen:enabled`) stale.
+
+ -- Dataforte <info@dataforte.fi>  Mon, 07 Dec 2026 21:00:00 +0200
+
+stom-pi-hmi (1.0.0-5) unstable; urgency=medium
+
+  * Tuner: a plain `r 0` HMI reply means the host refused the command, not
+    that it accepted it. mod-ui formats its HMI callbacks' boolean result with
+    `%d`, so success is `r 1` and a refusal is `r 0`; `HmiReply.ok` treated
+    every non-negative status as success, which hid the host's refusal of `tn`.
+    Listings (`r 1 <payload>`) are unaffected.
+  * Tuner: the page now really shows its diagnostics — "Waiting for tuner data
+    from the host" after 3 s without a `ts`, and "Tuner unavailable on the
+    host" when the host refuses `tn` — because of the status fix above.
+
+ -- Dataforte <info@dataforte.fi>  Mon, 07 Dec 2026 18:00:00 +0200
+
 stom-pi-hmi (1.0.0-4) unstable; urgency=medium
 
   * Fix the desktop (GTK/amd64) build: linux/runner/my_application.cc
