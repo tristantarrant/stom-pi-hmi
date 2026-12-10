@@ -9,10 +9,12 @@ import 'package:stom_pi_hmi/hmi_server.dart';
 import 'package:stom_pi_hmi/pedalboard.dart';
 import 'package:stom_pi_hmi/pedal.dart';
 import 'package:stom_pi_hmi/pedal_editor.dart';
+import 'package:stom_pi_hmi/program_slots.dart';
 
 final log = Logger('Pedalboards');
 
-typedef PedalboardInfoCallback = void Function(String name, double bpm, int bpb);
+typedef PedalboardInfoCallback = void Function(
+    String name, double bpm, int bpb);
 typedef TransportChangeCallback = void Function(double bpm, int bpb);
 
 class PedalboardsWidget extends StatefulWidget {
@@ -34,7 +36,27 @@ class PedalboardsWidget extends StatefulWidget {
   final double? liveBpm;
   final int? liveBpb;
 
-  const PedalboardsWidget({super.key, this.hmiServer, this.bankId = 1, this.activePedalboardIndex = 0, this.onPedalboardInfo, this.onTransportChanged, this.onPedalboardChanged, this.pedalboardChangeSerial = 0, this.liveBpm, this.liveBpb});
+  /// Narrow Home-pane rendering: the name/snapshot overlay is scaled down, the
+  /// transport bar is reduced to BPM/beat dots and the edit FAB is replaced by
+  /// an "open full page" button.
+  final bool compact;
+
+  /// Opens the full-screen pedalboard page; used by the compact pane.
+  final VoidCallback? onOpenFull;
+
+  const PedalboardsWidget(
+      {super.key,
+      this.hmiServer,
+      this.bankId = 1,
+      this.activePedalboardIndex = 0,
+      this.onPedalboardInfo,
+      this.onTransportChanged,
+      this.onPedalboardChanged,
+      this.pedalboardChangeSerial = 0,
+      this.liveBpm,
+      this.liveBpb,
+      this.compact = false,
+      this.onOpenFull});
 
   @override
   State<PedalboardsWidget> createState() => _PedalboardsWidgetState();
@@ -69,10 +91,6 @@ class _PedalboardsWidgetState extends State<PedalboardsWidget> {
   bool _playing = false;
   Timer? _beatTimer;
   int _currentBeat = 0;
-
-  // System stats (memory is read locally; mod-ui exposes no DSP load over HMI)
-  double _memUsage = 0.0; // 0.0 to 1.0
-  Timer? _memTimer;
 
   // Transport editor
   bool _transportEditorVisible = false;
@@ -109,8 +127,6 @@ class _PedalboardsWidgetState extends State<PedalboardsWidget> {
     if (widget.liveBpb != null) _bpb = widget.liveBpb!;
     load();
     _subscribeToHmiEvents();
-    _updateMemUsage();
-    _memTimer = Timer.periodic(const Duration(seconds: 3), (_) => _updateMemUsage());
   }
 
   void _subscribeToHmiEvents() {
@@ -118,7 +134,8 @@ class _PedalboardsWidgetState extends State<PedalboardsWidget> {
     if (hmi == null) return;
 
     _loadSubscription = hmi.onPedalboardLoad.listen((event) {
-      log.info("HMI pedalboard load event: index=${event.index}, uri=${event.uri}");
+      log.info(
+          "HMI pedalboard load event: index=${event.index}, uri=${event.uri}");
       // Find pedalboard by URI if possible, otherwise use index
       final idx = pedalboards.indexWhere((pb) => pb.path.endsWith(event.uri));
       int? targetIndex;
@@ -165,7 +182,8 @@ class _PedalboardsWidgetState extends State<PedalboardsWidget> {
 
     _listSubscription = hmi.onPedalboardList.listen((event) {
       if (!mounted || event.bankId != widget.bankId) return;
-      log.info("HMI pedalboard list: bank=${event.bankId} count=${event.pedalboards.length}");
+      log.info(
+          "HMI pedalboard list: bank=${event.bankId} count=${event.pedalboards.length}");
       _listingFallbackTimer?.cancel();
       _lastListing = event.pedalboards;
       _applyListing(event.pedalboards);
@@ -178,7 +196,8 @@ class _PedalboardsWidgetState extends State<PedalboardsWidget> {
         // change is propagated by the parent.
         return;
       }
-      if (event.pedalboardIndex >= 0 && event.pedalboardIndex != activePedalboard) {
+      if (event.pedalboardIndex >= 0 &&
+          event.pedalboardIndex != activePedalboard) {
         setState(() {
           activePedalboard = event.pedalboardIndex;
           _editMode = false;
@@ -230,7 +249,8 @@ class _PedalboardsWidgetState extends State<PedalboardsWidget> {
     _fileParamSubscription = hmi.onFileParam.listen((event) {
       // Normalize the instance name from HMI (e.g., /graph/ratatouille -> ratatouille)
       final normalizedInstance = _normalizeInstanceName(event.instance);
-      log.info("HMI file param event: instance=${event.instance} -> $normalizedInstance, uri=${event.paramUri}, path=${event.path}");
+      log.info(
+          "HMI file param event: instance=${event.instance} -> $normalizedInstance, uri=${event.paramUri}, path=${event.path}");
 
       // Store the value for later (when pedals are loaded)
       _fileParamValues.putIfAbsent(normalizedInstance, () => {});
@@ -241,7 +261,8 @@ class _PedalboardsWidgetState extends State<PedalboardsWidget> {
     });
   }
 
-  void _applyFileParamToPedals(String normalizedInstance, String paramUri, String path) {
+  void _applyFileParamToPedals(
+      String normalizedInstance, String paramUri, String path) {
     if (_pedals == null) return;
 
     for (final pedal in _pedals!) {
@@ -307,27 +328,6 @@ class _PedalboardsWidgetState extends State<PedalboardsWidget> {
     if (_playing) _startBeatTimer();
   }
 
-  void _updateMemUsage() {
-    try {
-      final content = File('/proc/meminfo').readAsStringSync();
-      int? total, available;
-      for (final line in content.split('\n')) {
-        if (line.startsWith('MemTotal:')) {
-          total = int.tryParse(line.split(RegExp(r'\s+'))[1]);
-        } else if (line.startsWith('MemAvailable:')) {
-          available = int.tryParse(line.split(RegExp(r'\s+'))[1]);
-        }
-        if (total != null && available != null) break;
-      }
-      if (total != null && available != null && total > 0) {
-        if (!mounted) return;
-        setState(() {
-          _memUsage = (total! - available!) / total!;
-        });
-      }
-    } catch (_) {}
-  }
-
   void _initTransportFromPedalboard(int index) {
     if (index >= 0 && index < pedalboards.length) {
       final pb = pedalboards[index];
@@ -342,6 +342,14 @@ class _PedalboardsWidgetState extends State<PedalboardsWidget> {
   @override
   void didUpdateWidget(PedalboardsWidget oldWidget) {
     super.didUpdateWidget(oldWidget);
+    // The Home pane keeps this State when the pane count changes (same
+    // position in the Row). Entering the split layout must leave edit mode and
+    // the transport editor behind.
+    if (widget.compact != oldWidget.compact) {
+      _editMode = false;
+      _selectedPedal = null;
+      _transportEditorVisible = false;
+    }
     // Sync live transport values from parent
     if (widget.liveBpm != null && widget.liveBpm != _bpm) {
       _bpm = widget.liveBpm!;
@@ -397,7 +405,6 @@ class _PedalboardsWidgetState extends State<PedalboardsWidget> {
     _initialStateSubscription?.cancel();
     _connectSubscription?.cancel();
     _listingFallbackTimer?.cancel();
-    _memTimer?.cancel();
     _stopBeatTimer();
     _bpbScrollController.dispose();
     _pageController?.dispose();
@@ -413,8 +420,8 @@ class _PedalboardsWidgetState extends State<PedalboardsWidget> {
 
   /// Scan the filesystem for pedalboards and cache them.
   Future<void> _scanPedalboards() async {
-    var pedalboardsDir = Platform.environment['MOD_USER_PEDALBOARDS_DIR']
-        ?? '${Platform.environment['HOME']}/.pedalboards';
+    var pedalboardsDir = Platform.environment['MOD_USER_PEDALBOARDS_DIR'] ??
+        '${Platform.environment['HOME']}/.pedalboards';
     Directory dir = Directory(pedalboardsDir);
     log.info("Scanning pedalboards from $dir");
     if (!dir.existsSync()) {
@@ -453,7 +460,8 @@ class _PedalboardsWidgetState extends State<PedalboardsWidget> {
       } else {
         // Factory boards live outside the user pedalboard dir (and boards with
         // missing plugins cannot be parsed): list them by name only.
-        log.info("Pedalboard '${entry.title}' is not on disk, showing title only");
+        log.info(
+            "Pedalboard '${entry.title}' is not on disk, showing title only");
         newPedalboards.add(Pedalboard(entry.title, '', ''));
       }
     }
@@ -510,7 +518,9 @@ class _PedalboardsWidgetState extends State<PedalboardsWidget> {
       return;
     }
 
-    setState(() { _loadingPedalboards = true; });
+    setState(() {
+      _loadingPedalboards = true;
+    });
     hmi.getPedalboards(widget.bankId);
 
     // If the host is not reachable, fall back to what is on disk.
@@ -636,7 +646,9 @@ class _PedalboardsWidgetState extends State<PedalboardsWidget> {
 
   @override
   String toStringShort() {
-    return activePedalboard < 0 ? 'Pedalboard' : pedalboards[activePedalboard].name;
+    return activePedalboard < 0
+        ? 'Pedalboard'
+        : pedalboards[activePedalboard].name;
   }
 
   void _toggleEditMode() async {
@@ -659,58 +671,6 @@ class _PedalboardsWidgetState extends State<PedalboardsWidget> {
       // the web UI since this Pedalboard object was loaded.
       await _reloadPedals(refresh: true);
     }
-  }
-
-  Widget _buildStatsOverlay() {
-    final memColor = _memUsage > 0.85 ? Colors.red : (_memUsage > 0.65 ? Colors.orange : Colors.green);
-    final memPct = (_memUsage * 100).round();
-
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-      decoration: BoxDecoration(
-        color: Colors.black.withValues(alpha: 0.6),
-        borderRadius: const BorderRadius.only(
-          bottomLeft: Radius.circular(8),
-        ),
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.end,
-        children: [
-          _buildStatBar('MEM', _memUsage, memColor, '$memPct%'),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildStatBar(String label, double value, Color color, String text) {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Text(
-          label,
-          style: const TextStyle(color: Colors.white54, fontSize: 9, fontFamily: 'monospace'),
-        ),
-        const SizedBox(width: 4),
-        SizedBox(
-          width: 50,
-          height: 6,
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(3),
-            child: LinearProgressIndicator(
-              value: value.clamp(0.0, 1.0),
-              backgroundColor: Colors.white12,
-              valueColor: AlwaysStoppedAnimation(color),
-            ),
-          ),
-        ),
-        const SizedBox(width: 4),
-        Text(
-          text,
-          style: const TextStyle(color: Colors.white70, fontSize: 9, fontFamily: 'monospace'),
-        ),
-      ],
-    );
   }
 
   void _toggleTransportEditor() {
@@ -736,7 +696,9 @@ class _PedalboardsWidgetState extends State<PedalboardsWidget> {
   }
 
   void _setTempo(double value) {
-    setState(() { _bpm = value; });
+    setState(() {
+      _bpm = value;
+    });
   }
 
   void _commitTempo() {
@@ -758,7 +720,9 @@ class _PedalboardsWidgetState extends State<PedalboardsWidget> {
 
   void _togglePlay() {
     final newState = !_playing;
-    setState(() { _playing = newState; });
+    setState(() {
+      _playing = newState;
+    });
     log.info('Setting play status to $newState');
     widget.hmiServer?.setPlayStatus(newState);
     if (newState) {
@@ -777,7 +741,9 @@ class _PedalboardsWidgetState extends State<PedalboardsWidget> {
         _tapTempos.add(bpm);
         if (_tapTempos.length > 4) _tapTempos.removeAt(0);
         final avgBpm = _tapTempos.reduce((a, b) => a + b) / _tapTempos.length;
-        setState(() { _bpm = avgBpm.roundToDouble(); });
+        setState(() {
+          _bpm = avgBpm.roundToDouble();
+        });
         widget.hmiServer?.setTempo(_bpm);
         widget.onTransportChanged?.call(_bpm, _bpb);
       }
@@ -787,7 +753,8 @@ class _PedalboardsWidgetState extends State<PedalboardsWidget> {
 
   Future<void> _saveTransport() async {
     log.info('Saving pedalboard transport');
-    final ok = await (widget.hmiServer?.savePedalboard() ?? Future.value(false));
+    final ok =
+        await (widget.hmiServer?.savePedalboard() ?? Future.value(false));
     if (!mounted) return;
 
     if (!ok) {
@@ -806,6 +773,7 @@ class _PedalboardsWidgetState extends State<PedalboardsWidget> {
   }
 
   Widget _buildTransportBar(bool isActive) {
+    if (widget.compact) return _buildCompactTransportBar(isActive);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       decoration: BoxDecoration(
@@ -837,43 +805,96 @@ class _PedalboardsWidgetState extends State<PedalboardsWidget> {
           if (isActive) ...[
             const SizedBox(width: 24),
             // Beat indicators
-            Row(
-              children: List.generate(_bpb, (i) {
-                final isCurrentBeat = _playing && i == _currentBeat;
-                final isDownbeat = i == 0;
-                return Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 3),
-                  child: Container(
-                    width: 14,
-                    height: 14,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: isCurrentBeat
-                          ? (isDownbeat ? Colors.orange : Colors.white)
-                          : Colors.white24,
-                      boxShadow: isCurrentBeat
-                          ? [BoxShadow(
-                              color: isDownbeat
-                                  ? Colors.orange.withValues(alpha: 0.6)
-                                  : Colors.white.withValues(alpha: 0.4),
-                              blurRadius: 8,
-                              spreadRadius: 2,
-                            )]
-                          : null,
-                    ),
-                  ),
-                );
-              }),
-            ),
+            _buildBeatDots(size: 14, spacing: 3),
           ],
           const Spacer(),
           Icon(
-            _transportEditorVisible ? Icons.keyboard_arrow_down : Icons.keyboard_arrow_up,
+            _transportEditorVisible
+                ? Icons.keyboard_arrow_down
+                : Icons.keyboard_arrow_up,
             color: Colors.white54,
             size: 20,
           ),
         ],
       ),
+    );
+  }
+
+  /// Transport bar for a Home pane: no editor arrow, smaller type and beat
+  /// dots that shrink instead of overflowing the narrow column.
+  Widget _buildCompactTransportBar(bool isActive) {
+    final bpmText =
+        '${_bpm.toStringAsFixed(_bpm == _bpm.roundToDouble() ? 0 : 1)} BPM';
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+      decoration: BoxDecoration(
+        color: Colors.black.withValues(alpha: 0.7),
+      ),
+      child: Row(
+        children: [
+          Text(
+            bpmText,
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 15,
+              fontWeight: FontWeight.bold,
+              fontFamily: 'monospace',
+            ),
+          ),
+          const SizedBox(width: 8),
+          Text(
+            '$_bpb/4',
+            style: const TextStyle(
+              color: Colors.white70,
+              fontSize: 13,
+              fontFamily: 'monospace',
+            ),
+          ),
+          const Spacer(),
+          if (isActive)
+            Flexible(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerRight,
+                child: _buildBeatDots(size: 10, spacing: 2),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildBeatDots({required double size, required double spacing}) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: List.generate(_bpb, (i) {
+        final isCurrentBeat = _playing && i == _currentBeat;
+        final isDownbeat = i == 0;
+        return Padding(
+          padding: EdgeInsets.symmetric(horizontal: spacing),
+          child: Container(
+            width: size,
+            height: size,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: isCurrentBeat
+                  ? (isDownbeat ? Colors.orange : Colors.white)
+                  : Colors.white24,
+              boxShadow: isCurrentBeat
+                  ? [
+                      BoxShadow(
+                        color: isDownbeat
+                            ? Colors.orange.withValues(alpha: 0.6)
+                            : Colors.white.withValues(alpha: 0.4),
+                        blurRadius: isDownbeat ? 8 : 4,
+                        spreadRadius: isDownbeat ? 2 : 1,
+                      )
+                    ]
+                  : null,
+            ),
+          ),
+        );
+      }),
     );
   }
 
@@ -894,7 +915,11 @@ class _PedalboardsWidgetState extends State<PedalboardsWidget> {
                 width: 100,
                 child: Text(
                   '${_bpm.toStringAsFixed(1)} BPM',
-                  style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold, fontFamily: 'monospace'),
+                  style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 18,
+                      fontWeight: FontWeight.bold,
+                      fontFamily: 'monospace'),
                 ),
               ),
               Expanded(
@@ -920,7 +945,8 @@ class _PedalboardsWidgetState extends State<PedalboardsWidget> {
           // BPB + controls row
           Row(
             children: [
-              const Text('BPB', style: TextStyle(color: Colors.white70, fontSize: 14)),
+              const Text('BPB',
+                  style: TextStyle(color: Colors.white70, fontSize: 14)),
               const SizedBox(width: 8),
               Expanded(
                 child: SizedBox(
@@ -931,18 +957,27 @@ class _PedalboardsWidgetState extends State<PedalboardsWidget> {
                     child: SegmentedButton<int>(
                       segments: List.generate(16, (i) {
                         final v = i + 1;
-                        return ButtonSegment(value: v, label: Text('$v', style: const TextStyle(fontSize: 12)));
+                        return ButtonSegment(
+                            value: v,
+                            label: Text('$v',
+                                style: const TextStyle(fontSize: 12)));
                       }),
                       selected: {_bpb.clamp(1, 16)},
-                      onSelectionChanged: (values) => _setBeatsPerBar(values.first),
+                      onSelectionChanged: (values) =>
+                          _setBeatsPerBar(values.first),
                       style: ButtonStyle(
                         visualDensity: VisualDensity.compact,
                         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        foregroundColor: WidgetStateProperty.resolveWith((states) =>
-                          states.contains(WidgetState.selected) ? Colors.black : Colors.white70),
-                        backgroundColor: WidgetStateProperty.resolveWith((states) =>
-                          states.contains(WidgetState.selected) ? Colors.orange : Colors.transparent),
-                        side: WidgetStateProperty.all(const BorderSide(color: Colors.white24)),
+                        foregroundColor: WidgetStateProperty.resolveWith(
+                            (states) => states.contains(WidgetState.selected)
+                                ? Colors.black
+                                : Colors.white70),
+                        backgroundColor: WidgetStateProperty.resolveWith(
+                            (states) => states.contains(WidgetState.selected)
+                                ? Colors.orange
+                                : Colors.transparent),
+                        side: WidgetStateProperty.all(
+                            const BorderSide(color: Colors.white24)),
                       ),
                     ),
                   ),
@@ -955,7 +990,8 @@ class _PedalboardsWidgetState extends State<PedalboardsWidget> {
                 height: 32,
                 child: IconButton.filled(
                   onPressed: _togglePlay,
-                  icon: Icon(_playing ? Icons.stop : Icons.play_arrow, size: 18),
+                  icon:
+                      Icon(_playing ? Icons.stop : Icons.play_arrow, size: 18),
                   style: IconButton.styleFrom(
                     backgroundColor: _playing ? Colors.red : Colors.green,
                     foregroundColor: Colors.white,
@@ -1047,7 +1083,8 @@ class _PedalboardsWidgetState extends State<PedalboardsWidget> {
                         snapshot.name,
                         style: TextStyle(
                           color: isSelected ? Colors.orange : Colors.white,
-                          fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
+                          fontWeight:
+                              isSelected ? FontWeight.bold : FontWeight.normal,
                         ),
                       ),
                       onTap: () {
@@ -1069,7 +1106,8 @@ class _PedalboardsWidgetState extends State<PedalboardsWidget> {
     );
   }
 
-  Widget _buildOutlinedText(String text, {required double fontSize, FontWeight fontWeight = FontWeight.bold}) {
+  Widget _buildOutlinedText(String text,
+      {required double fontSize, FontWeight fontWeight = FontWeight.bold}) {
     return Stack(
       children: [
         Text(
@@ -1113,7 +1151,8 @@ class _PedalboardsWidgetState extends State<PedalboardsWidget> {
     final pedalboard = pedalboards[index];
 
     final hasSnapshots = _snapshots.isNotEmpty;
-    final currentSnapshotName = (_currentSnapshotIndex >= 0 && _currentSnapshotIndex < _snapshots.length)
+    final currentSnapshotName = (_currentSnapshotIndex >= 0 &&
+            _currentSnapshotIndex < _snapshots.length)
         ? _snapshots[_currentSnapshotIndex].name
         : null;
 
@@ -1124,34 +1163,98 @@ class _PedalboardsWidgetState extends State<PedalboardsWidget> {
         height: double.infinity,
         fit: BoxFit.cover,
       ),
-      Center(
-        child: Padding(
-          padding: const EdgeInsets.only(bottom: 48),
-          child: GestureDetector(
-            onTap: _snapshots.length > 1 ? _showSnapshotSelector : null,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                _buildOutlinedText(pedalboard.name, fontSize: 50),
-                if (hasSnapshots && currentSnapshotName != null) ...[
-                  const SizedBox(height: 4),
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      _buildOutlinedText(currentSnapshotName, fontSize: 24, fontWeight: FontWeight.w500),
-                      if (_snapshots.length > 1) ...[
-                        const SizedBox(width: 6),
-                        const Icon(Icons.unfold_more, color: Colors.white70, size: 20),
-                      ],
-                    ],
+      Positioned(
+        left: 0,
+        right: 0,
+        top: 0,
+        // The transport bar is overlaid at the bottom of the pane; the name
+        // (upper half) and the program boxes (lower half) stop above it.
+        bottom: _transportBarHeight,
+        child: Column(
+          children: [
+            // Upper half: the loaded pedalboard and snapshot names.
+            Expanded(
+              child: Center(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  child: GestureDetector(
+                    onTap: _snapshots.length > 1 ? _showSnapshotSelector : null,
+                    // In a Home pane the board name can be much wider than
+                    // the pane; scale it down instead of clipping it.
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          _buildOutlinedText(pedalboard.name,
+                              fontSize: widget.compact ? 40 : 50),
+                          if (hasSnapshots && currentSnapshotName != null) ...[
+                            const SizedBox(height: 4),
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                _buildOutlinedText(currentSnapshotName,
+                                    fontSize: 24, fontWeight: FontWeight.w500),
+                                if (_snapshots.length > 1) ...[
+                                  const SizedBox(width: 6),
+                                  const Icon(Icons.unfold_more,
+                                      color: Colors.white70, size: 20),
+                                ],
+                              ],
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
                   ),
-                ],
-              ],
+                ),
+              ),
             ),
-          ),
+            // Lower half: the five MIDI program slots of the current block.
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(6, 2, 6, 8),
+                child: _buildProgramSlots(index),
+              ),
+            ),
+          ],
         ),
       ),
     ]);
+  }
+
+  /// Height reserved at the bottom of the pane for the transport bar.
+  double get _transportBarHeight => widget.compact ? 30 : 44;
+
+  /// The five numbered program boxes: the block of five pedalboard positions
+  /// (1-based: 1–5, 6–10, …) that contains the displayed page.
+  Widget _buildProgramSlots(int activeIndex) {
+    final positions = programBlockPositions(activeIndex);
+    final names = <String?>[
+      for (final position in positions)
+        position >= 0 && position < pedalboards.length
+            ? pedalboards[position].name.replaceAll('_', ' ')
+            : null,
+    ];
+    return ProgramSlots(
+      names: names,
+      selected: activeIndex - programBlockStart(activeIndex),
+      onSelect: (slot) => _selectPedalboard(positions[slot]),
+    );
+  }
+
+  /// Jumps to a pedalboard from its program box; the PageView's
+  /// `onPageChanged` then loads it on the host, exactly like a swipe.
+  void _selectPedalboard(int index) {
+    if (index == activePedalboard) return;
+    if (index < 0 || index >= pedalboards.length) return;
+    if (_pageController == null || !_pageController!.hasClients) return;
+    log.info('Pedalboards: selecting $index from a program box');
+    _pageController!.animateToPage(
+      index,
+      duration: const Duration(milliseconds: 220),
+      curve: Curves.easeOut,
+    );
   }
 
   Widget _buildPedalboardView() {
@@ -1172,40 +1275,46 @@ class _PedalboardsWidgetState extends State<PedalboardsWidget> {
       );
     }
 
-    final isActive = activePedalboard >= 0 && activePedalboard < pedalboards.length;
+    final isActive =
+        activePedalboard >= 0 && activePedalboard < pedalboards.length;
+
+    Widget pageView = PageView.builder(
+      controller: _pageController,
+      itemCount: pedalboards.length,
+      onPageChanged: (index) {
+        if (index != activePedalboard) {
+          _initTransportFromPedalboard(index);
+          setState(() {
+            activePedalboard = index;
+            _pedals = null;
+            _selectedPedal = null;
+            _snapshots = [];
+            _currentSnapshotIndex = -1;
+          });
+          widget.hmiServer?.loadPedalboard(index, bankId: widget.bankId);
+          // Keep the parent's index current so a later `pchng` for this
+          // same board is not mistaken for "no change".
+          widget.onPedalboardChanged?.call(index);
+          // Fetch the new board's snapshots; the host also pushes `sn` for
+          // the (re)loaded snapshot when the descriptor enables it.
+          widget.hmiServer?.getSnapshots();
+        }
+      },
+      itemBuilder: (context, index) => _buildPedalboardPage(index),
+    );
+    if (widget.compact) {
+      // Swiping still changes the pedalboard (the PageView wins the gesture
+      // arena for a drag); a plain tap opens the full page.
+      pageView = GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        onTap: widget.onOpenFull,
+        child: pageView,
+      );
+    }
 
     return Stack(
       children: [
-        PageView.builder(
-          controller: _pageController,
-          itemCount: pedalboards.length,
-          onPageChanged: (index) {
-            if (index != activePedalboard) {
-              _initTransportFromPedalboard(index);
-              setState(() {
-                activePedalboard = index;
-                _pedals = null;
-                _selectedPedal = null;
-                _snapshots = [];
-                _currentSnapshotIndex = -1;
-              });
-              widget.hmiServer?.loadPedalboard(index, bankId: widget.bankId);
-              // Keep the parent's index current so a later `pchng` for this
-              // same board is not mistaken for "no change".
-              widget.onPedalboardChanged?.call(index);
-              // Fetch the new board's snapshots; the host also pushes `sn` for
-              // the (re)loaded snapshot when the descriptor enables it.
-              widget.hmiServer?.getSnapshots();
-            }
-          },
-          itemBuilder: (context, index) => _buildPedalboardPage(index),
-        ),
-        // Stats overlay (top right)
-        Positioned(
-          top: 0,
-          right: 0,
-          child: _buildStatsOverlay(),
-        ),
+        pageView,
         // Bottom panel: transport bar + slide-up editor
         Positioned(
           left: 0,
@@ -1214,32 +1323,53 @@ class _PedalboardsWidgetState extends State<PedalboardsWidget> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              // Editor panel (slides up/down)
-              AnimatedSize(
-                duration: const Duration(milliseconds: 250),
-                curve: Curves.easeInOut,
-                alignment: Alignment.bottomCenter,
-                child: _transportEditorVisible
-                    ? _buildTransportEditor()
-                    : const SizedBox.shrink(),
-              ),
+              // Editor panel (slides up/down); the compact pane has no room
+              // for it and opens the full page instead.
+              if (!widget.compact)
+                AnimatedSize(
+                  duration: const Duration(milliseconds: 250),
+                  curve: Curves.easeInOut,
+                  alignment: Alignment.bottomCenter,
+                  child: _transportEditorVisible
+                      ? _buildTransportEditor()
+                      : const SizedBox.shrink(),
+                ),
               // Transport bar (always visible, tappable)
               GestureDetector(
-                onTap: _toggleTransportEditor,
+                onTap:
+                    widget.compact ? widget.onOpenFull : _toggleTransportEditor,
                 child: _buildTransportBar(isActive),
               ),
             ],
           ),
         ),
-        // Edit button overlay (above transport bar)
-        Positioned(
-          bottom: _transportEditorVisible ? 160 : 52,
-          right: 8,
-          child: FloatingActionButton.small(
-            onPressed: _toggleEditMode,
-            child: const Icon(Icons.edit),
+        if (widget.compact)
+          // Expand button overlay: the compact pane has no edit FAB, this is
+          // the visible affordance for the full pedalboard page.
+          Positioned(
+            top: 4,
+            right: 4,
+            child: IconButton(
+              visualDensity: VisualDensity.compact,
+              tooltip: 'Open the pedalboard page',
+              onPressed: widget.onOpenFull,
+              icon: const Icon(Icons.open_in_full, size: 18),
+              style: IconButton.styleFrom(
+                backgroundColor: Colors.black54,
+                foregroundColor: Colors.white70,
+              ),
+            ),
+          )
+        else
+          // Edit button overlay (above transport bar)
+          Positioned(
+            bottom: _transportEditorVisible ? 160 : 52,
+            right: 8,
+            child: FloatingActionButton.small(
+              onPressed: _toggleEditMode,
+              child: const Icon(Icons.edit),
+            ),
           ),
-        ),
       ],
     );
   }
@@ -1308,9 +1438,11 @@ class _PedalboardsWidgetState extends State<PedalboardsWidget> {
   Widget _buildPedalTile(Pedal pedal) {
     // Prefer screenshot (higher resolution) over thumbnail
     String? imagePath;
-    if (pedal.screenshotPath != null && File(pedal.screenshotPath!).existsSync()) {
+    if (pedal.screenshotPath != null &&
+        File(pedal.screenshotPath!).existsSync()) {
       imagePath = pedal.screenshotPath;
-    } else if (pedal.thumbnailPath != null && File(pedal.thumbnailPath!).existsSync()) {
+    } else if (pedal.thumbnailPath != null &&
+        File(pedal.thumbnailPath!).existsSync()) {
       imagePath = pedal.thumbnailPath;
     }
 

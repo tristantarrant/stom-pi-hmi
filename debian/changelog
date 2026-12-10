@@ -1,3 +1,90 @@
+stom-pi-hmi (1.0.0-22) unstable; urgency=medium
+
+  * Home layout: in 2- and 3-pane modes the main (pedalboard) pane now takes
+    60 % of the width (flex 3:2), so it keeps ~480 px and the right column
+    ~320 px. The player's volume slider threshold moved to 300 px so it stays
+    visible in the 320 px column.
+  * Program boxes: each of the five slots has its own accent colour — orange,
+    green, blue, red, silver — used for the box number and, on the loaded
+    pedalboard, for the border/background highlight.
+
+ -- Dataforte <info@dataforte.fi>  Thu, 10 Dec 2026 19:00:00 +0200
+
+stom-pi-hmi (1.0.0-21) unstable; urgency=medium
+
+  * Pedalboard pane: the name/snapshot moved to the upper half and the lower
+    half is now five numbered boxes (always 1–5) showing the pedalboards that a
+    five-pedal MIDI footswitch's programs select. The boxes show the block of
+    five positions (1-based 1–5, 6–10, 11–15, …) that contains the loaded
+    pedalboard, so selecting board 3 shows 1–5 and board 7 shows 6–10; the
+    loaded board's box is highlighted and tapping a box loads that pedalboard
+    (same `pb` path as swiping). Underscores are shown as spaces in the box
+    labels, and slots past the end of the bank stay empty.
+
+ -- Dataforte <info@dataforte.fi>  Thu, 10 Dec 2026 18:00:00 +0200
+
+stom-pi-hmi (1.0.0-20) unstable; urgency=medium
+
+  * Home: the MEM meter overlay is gone from the pedalboard pane. CPU and
+    memory now live in the clock pane, which cycles three faces on tap:
+    clock+date → clock only → CPU/memory. The new `system_stats.dart` samples
+    `/proc/stat` (tick delta) and `/proc/meminfo` once a second while that face
+    is visible, with the same green/orange/red bars; the readings are injectable
+    so they are testable without a Pi.
+
+ -- Dataforte <info@dataforte.fi>  Thu, 10 Dec 2026 17:00:00 +0200
+
+stom-pi-hmi (1.0.0-19) unstable; urgency=medium
+
+  * Home layout: in three-pane mode the pedalboard keeps the left half of the
+    screen at full height, and the player and clock are stacked vertically in
+    the right half (player on top) instead of three equal columns. The main
+    pane gets ~400 px instead of ~266 px on the 800 px display; two panes stay
+    side by side and one pane still fills the screen.
+
+ -- Dataforte <info@dataforte.fi>  Thu, 10 Dec 2026 16:00:00 +0200
+
+stom-pi-hmi (1.0.0-18) unstable; urgency=medium
+
+  * Home pane layout: the layout icon is now also shown on the full-screen
+    pedalboard page. In one-pane mode that page is visually identical to Home,
+    so opening it (tapping a compact pane, the drawer's "Pedalboards", or a
+    MIDI program change from another page) looked like the icon had vanished.
+    Tapping the icon now always lands on Home so the new layout is visible,
+    and the drawer gained a "Home layout" tile that cycles it as a fallback.
+    The AppBar bank title is capped and ellipsised so a long name cannot crowd
+    the toolbar actions.
+
+ -- Dataforte <info@dataforte.fi>  Thu, 10 Dec 2026 14:30:00 +0200
+
+stom-pi-hmi (1.0.0-17) unstable; urgency=medium
+
+  * Split Home screen: the startup page is a 1/2/3-pane layout in the style of
+    Android Auto, cycled by an AppBar icon and remembered in
+    `~/.config/stom-pi-hmi/ui.json`. Pane 1 is the current pedalboard (compact:
+    the name/snapshot overlay scales to the pane, BPM and beat dots instead of
+    the full transport bar, tap opens the full page, horizontal swipes still
+    change the pedalboard), pane 2 is the backing-track player
+    (play/pause/stop, progress, volume) and pane 3 is a 24-hour clock with the
+    date; tapping the clock toggles the date line. Fixed priority, so 2 panes
+    means pedalboard + player and the clock only appears at 3. MIDI program
+    changes and bank picks keep the split view instead of jumping to the full
+    pedalboard page (other pages still jump as before).
+
+ -- Dataforte <info@dataforte.fi>  Thu, 10 Dec 2026 12:00:00 +0200
+
+stom-pi-hmi (1.0.0-16) unstable; urgency=medium
+
+  * Bank selection: once a bank has been picked in the drawer, a different bank
+    in the host's `is` no longer moves the selection. mod-ui reports "All
+    Pedalboards" there when the loaded pedalboard is not in the bank it has on
+    record (and older builds reset that record to bank 0 on every save), which
+    looked like a random jump; the app now keeps its selection and re-asserts it
+    with `b 2 <bank>`. A fresh start still restores the host's saved bank.
+    Pairs with stom-pi-ui 0.1.5, which stops `pedalboard_save` writing bank 0.
+
+ -- Dataforte <info@dataforte.fi>  Wed, 09 Dec 2026 11:30:00 +0200
+
 stom-pi-hmi (1.0.0-15) unstable; urgency=medium
 
   * Top bar: the pedalboards view is the home screen, so it keeps the product

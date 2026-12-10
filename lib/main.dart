@@ -8,11 +8,13 @@ import 'package:stom_pi_hmi/bank.dart';
 import 'package:stom_pi_hmi/banks.dart';
 import 'package:stom_pi_hmi/bypass.dart';
 import 'package:stom_pi_hmi/gpio_client.dart';
+import 'package:stom_pi_hmi/home.dart';
 import 'package:stom_pi_hmi/hmi_protocol.dart';
 import 'package:stom_pi_hmi/hmi_server.dart';
 import 'package:stom_pi_hmi/information.dart';
 import 'package:stom_pi_hmi/appliance.dart';
 import 'package:stom_pi_hmi/midi_settings.dart';
+import 'package:stom_pi_hmi/pane_layout.dart';
 import 'package:stom_pi_hmi/pedalboards.dart';
 import 'package:stom_pi_hmi/player.dart';
 import 'package:stom_pi_hmi/profiles.dart';
@@ -120,7 +122,14 @@ class _PiEdeUIState extends State<PiEdeUI> {
   final GPIOClient gpioClient = GPIOClient.init();
   final Widget qrWidget = Center(child: LocalAddressQRWidget());
   final _scaffoldKey = GlobalKey<ScaffoldState>();
-  int _selectedWidget = 0;
+
+  /// Drawer index of the split Home screen (the startup page). The other
+  /// indexes are the full pages listed in the drawer.
+  static const int _homePage = 10;
+
+  final PaneLayoutStore _paneLayoutStore = PaneLayoutStore();
+  PaneMode _paneMode = PaneMode.one;
+  int _selectedWidget = _homePage;
   /// AppBar title. The pedalboards view is the home screen and keeps the
   /// product name; every other page shows its own title.
   String _title = appName;
@@ -130,6 +139,12 @@ class _PiEdeUIState extends State<PiEdeUI> {
   // the host has factory banks enabled).
   int _currentBankId = 0;
   String _currentBankName = '';
+
+  /// True once the user picked a bank in the drawer. From then on the host is
+  /// not allowed to move the selection: it falls back to "All Pedalboards" in
+  /// `is` when a saved pedalboard is not in the current bank (and its last.json
+  /// used to reset to bank 0 on every save), which looked like a random jump.
+  bool _bankChosenByUser = false;
   List<Bank> _banks = [];
   bool _banksLoaded = false;
 
@@ -152,6 +167,9 @@ class _PiEdeUIState extends State<PiEdeUI> {
   @override
   void initState() {
     super.initState();
+    // Synchronous so the saved split layout is there on the first frame (an
+    // async load would flash the one-pane layout).
+    _paneMode = _paneLayoutStore.loadSync();
     _loadBanks();
     _subscribeToHmiEvents();
     // Load the saved output/volume selection and the JACK port list early, so
@@ -225,16 +243,25 @@ class _PiEdeUIState extends State<PiEdeUI> {
 
     hmiServer.onInitialState.listen((event) {
       if (!mounted) return;
-      log.info("Main: initial state: bank=${event.bankId} index=${event.pedalboardIndex}");
-      // The host's bank is authoritative: let the next `b` listing accept its
-      // id instead of re-resolving the previous title.
-      _bankListSeen = false;
+      final hostBank = event.bankId;
+      // Before the user picks a bank, the host's saved bank is how the last
+      // session is restored. Afterwards our selection wins: the host reports
+      // "All Pedalboards" whenever the loaded board is not in the bank it has
+      // recorded, which must not move the drawer's selection.
+      final keepSelection = _bankChosenByUser && hostBank != _currentBankId;
+      log.info("Main: initial state: bank=$hostBank index=${event.pedalboardIndex}"
+          "${keepSelection ? ' (keeping $_currentBankId)' : ''}");
+      if (!keepSelection) {
+        // Let the next `b` listing accept this id instead of re-resolving the
+        // previous title.
+        _bankListSeen = false;
+      }
       setState(() {
-        _currentBankId = event.bankId;
+        if (!keepSelection) _currentBankId = hostBank;
         _activePedalboardIndex = event.pedalboardIndex;
         _updateBankName();
       });
-      hmiServer.setCurrentBank(event.bankId);
+      hmiServer.setCurrentBank(_currentBankId);
       // (re)initialised: refresh the bank list too
       hmiServer.getBanks();
     });
@@ -246,8 +273,11 @@ class _PiEdeUIState extends State<PiEdeUI> {
       setState(() {
         _activePedalboardIndex = event.index;
         _pedalboardChangeSerial++;
-        _selectedWidget = 0;
-        _title = appName;
+        // The Home pane follows the host on its own; only leave a full page.
+        if (_selectedWidget != _homePage) {
+          _selectedWidget = 0;
+          _title = appName;
+        }
       });
     });
 
@@ -257,8 +287,10 @@ class _PiEdeUIState extends State<PiEdeUI> {
       _closeDrawerIfOpen();
       setState(() {
         _activePedalboardIndex = event.index;
-        _selectedWidget = 0;
-        _title = appName;
+        if (_selectedWidget != _homePage) {
+          _selectedWidget = 0;
+          _title = appName;
+        }
       });
     });
 
@@ -292,14 +324,45 @@ class _PiEdeUIState extends State<PiEdeUI> {
   }
 
   void _onBankSelected(Bank bank) {
+    _bankChosenByUser = true;
     setState(() {
       _currentBankId = bank.id;
       _currentBankName = bank.title;
       _activePedalboardIndex = 0;
-      _selectedWidget = 0; // Switch back to pedalboards view
-      _title = appName;
+      // Home shows the new bank's boards in its pane; only a full page needs
+      // to go back to the pedalboard view.
+      if (_selectedWidget != _homePage) {
+        _selectedWidget = 0;
+        _title = appName;
+      }
     });
     hmiServer.setCurrentBank(_currentBankId);
+    // Tell the host which bank we are browsing (`b 2 <bank>`): it records it, so
+    // `is` after a reconnect reports the same bank and a save keeps it.
+    hmiServer.getBanks(bankId: bank.id);
+  }
+
+  void _onHome() {
+    setState(() {
+      _selectedWidget = _homePage;
+      _title = appName;
+    });
+  }
+
+  /// Cycles the Home layout 1 → 2 → 3 panes and remembers it.
+  ///
+  /// The icon is also shown on the full pedalboard page. In one-pane mode that
+  /// page looks exactly like Home, so without this the icon seemed to vanish
+  /// when a tab/expand tap (or a program change) moved the app there; tapping
+  /// now always lands on Home so the chosen layout is visible.
+  void _cyclePaneMode() {
+    setState(() {
+      _paneMode = _paneMode.next;
+      _selectedWidget = _homePage;
+      _title = appName;
+    });
+    _paneLayoutStore.save(_paneMode);
+    log.info('Home layout: ${_paneMode.number} pane(s)');
   }
 
   void _onPedalboard() {
@@ -507,6 +570,36 @@ class _PiEdeUIState extends State<PiEdeUI> {
         return ProfilesWidget(hmiServer: hmiServer);
       case 9:
         return const PlayerWidget();
+      case _homePage:
+        return HomeWidget(
+          mode: _paneMode,
+          hmiServer: hmiServer,
+          bankId: _currentBankId,
+          activePedalboardIndex: _activePedalboardIndex,
+          pedalboardChangeSerial: _pedalboardChangeSerial,
+          liveBpm: _bpm,
+          liveBpb: _bpb,
+          onPedalboardChanged: (index) {
+            if (index == _activePedalboardIndex) return;
+            setState(() {
+              _activePedalboardIndex = index;
+            });
+          },
+          onPedalboardInfo: (name, bpm, bpb) {
+            setState(() {
+              _bpm = bpm;
+              _bpb = bpb.toInt();
+            });
+          },
+          onTransportChanged: (bpm, bpb) {
+            setState(() {
+              _bpm = bpm;
+              _bpb = bpb;
+            });
+          },
+          onOpenPedalboards: _onPedalboard,
+          onOpenPlayer: _onPlayer,
+        );
       default:
         return const Center(child: Text('Unknown view'));
     }
@@ -529,11 +622,27 @@ class _PiEdeUIState extends State<PiEdeUI> {
           onPressed: () => _scaffoldKey.currentState?.openDrawer(),
         ),
         actions: [
-          _NowPlayingAction(onOpen: _onPlayer),
+          // The player pane duplicates the now-playing strip in the split
+          // layouts (and the 800 px toolbar has no room for both).
+          if (!(_selectedWidget == _homePage && _paneMode != PaneMode.one))
+            _NowPlayingAction(onOpen: _onPlayer),
+          if (_selectedWidget == _homePage || _selectedWidget == 0)
+            IconButton(
+              visualDensity: VisualDensity.compact,
+              tooltip: '${_paneMode.tooltip} — tap to cycle',
+              icon: Icon(_paneMode.icon, size: 20),
+              onPressed: _cyclePaneMode,
+            ),
           Center(
-            child: Text(
-              _currentBankName,
-              style: const TextStyle(fontSize: 12, color: Colors.white70),
+            child: ConstrainedBox(
+              // A long bank title must not crowd the toolbar actions out.
+              constraints: const BoxConstraints(maxWidth: 160),
+              child: Text(
+                _currentBankName,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 12, color: Colors.white70),
+              ),
             ),
           ),
           IconButton(
@@ -549,6 +658,29 @@ class _PiEdeUIState extends State<PiEdeUI> {
         child: ListView(
           padding: EdgeInsets.zero,
           children: [
+            ListTile(
+              leading: const Icon(Icons.home),
+              title: const Text('Home'),
+              selected: _selectedWidget == _homePage,
+              onTap: () {
+                _closeDrawerIfOpen();
+                WidgetsBinding.instance.addPostFrameCallback((_) => _onHome());
+              },
+            ),
+            ListTile(
+              // Same place as the toolbar icon: the way back if a page with
+              // its own identical-looking screen made the icon hard to find.
+              leading: Icon(_paneMode.icon),
+              title: const Text('Home layout'),
+              subtitle: Text(
+                '${_paneMode.number} '
+                '${_paneMode.number == 1 ? 'pane' : 'panes'} — tap to cycle',
+              ),
+              onTap: () {
+                _closeDrawerIfOpen();
+                WidgetsBinding.instance.addPostFrameCallback((_) => _cyclePaneMode());
+              },
+            ),
             ListTile(
               leading: const Icon(Icons.music_note),
               title: const Text('Pedalboards'),

@@ -7,6 +7,11 @@ Flutter-based HMI (Human-Machine Interface) for MOD Audio's mod-ui system, desig
 ```
 lib/
 ├── main.dart                  # App entry point, navigation, drawer
+├── home.dart                  # Split Home screen (1-3 panes), pane composition
+├── pane_layout.dart           # PaneMode (1/2/3 panes) + ui.json persistence
+├── player_pane.dart           # Compact player pane for Home
+├── clock_pane.dart            # Clock / CPU+memory pane for Home (tap cycles)
+├── system_stats.dart          # /proc/stat + /proc/meminfo sampler (CPU/memory)
 ├── hmi_server.dart            # TCP HMI server (mod-ui connects as client)
 ├── hmi_protocol.dart          # Protocol constants mirroring mod-ui's mod_protocol.py
 ├── pedalboards.dart           # Pedalboard list/switcher widget
@@ -15,6 +20,7 @@ lib/
 ├── pedalboard_edit.dart       # Editable draft + change log (transport-agnostic)
 ├── pedal.dart                 # Pedal/plugin model, LV2PluginCache, FileParameter
 ├── pedal_editor.dart          # Parameter editor for pedals
+├── program_slots.dart         # Five numbered MIDI-program boxes (1-5 blocks)
 ├── file_types.dart            # File type configurations for user files
 ├── file_parameter_widget.dart # File parameter picker widget
 ├── bank.dart                  # Bank model (loads from banks.json)
@@ -269,7 +275,8 @@ the bank entry change.
 
 | Index | Widget | Icon | Description |
 |-------|--------|------|-------------|
-| 0 | PedalboardsWidget | music_note | Pedalboard list/switcher |
+| 10 | HomeWidget | home | Split Home screen, 1–3 panes (startup page) |
+| 0 | PedalboardsWidget | music_note | Pedalboard list/switcher (full page) |
 | 1 | BanksWidget | folder | Bank selection |
 | 2 | qrWidget | wifi | Wi-Fi QR code |
 | 3 | TunerWidget | tune | Chromatic tuner |
@@ -279,6 +286,62 @@ the bank entry change.
 | 7 | MIDISettingsWidget | piano | MIDI clock settings |
 | 8 | ProfilesWidget | person | User profiles |
 | 9 | PlayerWidget | library_music | Backing-track player (outside the pedalboard) |
+
+## Home / split pane layout
+The startup page is a split Home screen (`home.dart`) in the style of Android
+Auto: up to three side-by-side panes. An AppBar icon cycles the layout
+1 → 2 → 3 and the choice persists in `~/.config/stom-pi-hmi/ui.json`
+(`{"panes": 2}`; `PaneLayoutStore.loadSync()` in `main.dart`'s `initState`, so
+the first frame already has it). The icon is shown on Home **and** on the
+full-screen pedalboard page (index 0), because in one-pane mode that page looks
+identical to Home: a tap on a pane (or the drawer's "Pedalboards", or a program
+change from another page) moves there, which used to look like the icon had
+vanished. Tapping it always lands on Home so the result is visible, and the
+drawer has a "Home layout" tile (current count, tap to cycle) as the fallback.
+
+- **Fixed priority** (`PaneMode.panes`): the pedalboard is always pane 1; the
+  player joins in 2-pane mode and the clock only in 3-pane mode (the clock is
+  dropped first as the screen gets narrower).
+- **Geometry** (`HomeWidget.build`): one pane fills the screen; two and three
+  panes give the pedalboard **60 % of the width** (`Expanded(flex: 3)` vs
+  `flex: 2`). In three-pane mode the right 40 % stacks player over clock, so the
+  main pane keeps ~480 px and the right column ~320 px. The divider is 1 px.
+- **Pedalboard pane** = `PedalboardsWidget(compact: mode != PaneMode.one)`. Every
+  page shows the name/snapshot in its upper half and the five numbered MIDI
+  program boxes in its lower half (see PedalboardsWidget below). In the split
+  layouts `compact` scales the name/snapshot overlay with a `FittedBox`,
+  reduces the transport bar to BPM + beat dots
+  (`_buildCompactTransportBar`, sized for pane widths rather than the full
+  page), disables the transport editor and replaces the edit FAB with an "open
+  full page" button. A tap on the pane (artwork or bar) opens the full
+  pedalboard page; a horizontal drag still swipes the `PageView` and so still
+  sends `pb` to the host. Alone, the pane is the old full-screen page. The old
+  corner MEM overlay is gone (CPU/memory moved into the clock pane below).
+- **Player pane** (`player_pane.dart`) binds to the `TrackPlayer` singleton:
+  title, BPM/count-in, progress, play/pause, stop and (only at ≥300 px) volume.
+  Tapping it opens the full player page. Because of the pane, the AppBar
+  now-playing strip is hidden whenever the player pane is visible.
+- **Clock pane** (`clock_pane.dart`) cycles three faces on tap (session state,
+  not persisted): **clock+date** → **clock only** → **CPU/memory** → back.
+  The clock is 24-hour `HH:mm` + weekday/date in local system time (no `intl`
+  dependency, no seconds) and redraws only when the minute or the day changes;
+  the CPU/memory face polls `system_stats.dart` once a second (green/orange/red
+  bars, CPU from the `/proc/stat` tick delta, memory used from `MemAvailable`).
+  `system_stats.dart` exposes `parseProcStat`/`parseProcMeminfo` and an
+  injectable reader, so the meters are tested without a Pi.
+- MIDI `pchng`/pedalboard loads and bank picks no longer navigate away when
+  the user is on Home: the pane follows via `pedalboardChangeSerial`. From any
+  other page they still jump to the full pedalboard page as before.
+- The Pi needs a configured timezone and NTP for the clock to be correct (no
+  RTC on a bare Pi).
+- Tests: `test/pane_layout_test.dart` (mode cycle, fixed priority, ui.json
+  round-trip/fallback, clock formatting), `test/system_stats_test.dart`
+  (/proc/stat and /proc/meminfo parsing, CPU delta, missing files),
+  `test/clock_pane_test.dart` (three-face cycle, whole pane tap target, minute
+  rollover, live meters), `test/program_slots_test.dart` (block alignment,
+  fixed 1–5 numbers, per-slot accent colours and highlight, empty slots, tap),
+  `test/home_widget_test.dart` (pane composition, the compact flag per mode,
+  and the 1/2/3 geometry: 60 % main pane, player over clock on the right).
 
 ## Backing-track player (player.dart + track_player.dart)
 A practice/backing-track player that is **orthogonal to the pedalboard**: it
@@ -366,6 +429,16 @@ Key packages:
 
 ### PedalboardsWidget (pedalboards.dart)
 - Pedalboard switcher with PageView (swipe to change pedalboard)
+- Each page is split in half: the loaded pedalboard/snapshot names in the upper
+  half, and five numbered MIDI-program boxes (`program_slots.dart`) in the lower
+  half. The boxes show the block of five pedalboard positions (1-based 1–5,
+  6–10, …) that contains the current page, so a 5-pedal footswitch's PC 1–5
+  maps to the names on screen; the box numbers are always 1–5, and each slot has
+  its own accent colour (orange, green, blue, red, silver — `programSlotColors`)
+  used for the number and, when loaded, the border/background highlight. Tapping
+  a box animates the PageView to that pedalboard, which sends the same `pb` load
+  as a swipe. The transport bar overlays the bottom and the page content stops
+  above it.
 - Edit mode: horizontal scrolling list of pedal cards with screenshots
 - Pedal editor: opens PedalEditorWidget for parameter editing
 - Listens to `onPedalboardLoad` and `onPedalboardClear` HMI events
