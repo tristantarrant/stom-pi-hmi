@@ -42,15 +42,16 @@ class Wire {
   }
 
   /// Assert that the server sent nothing for a moment.
-  Future<void> expectSilence([Duration window = const Duration(milliseconds: 250)]) async {
+  Future<void> expectSilence(
+      [Duration window = const Duration(milliseconds: 250)]) async {
     await Future<void>.delayed(window);
     expect(_lines, isEmpty, reason: 'unexpected message from the HMI');
   }
 
   /// Answer the host's one-in-flight command with `r <status> [data]`.
-  void reply([int status = 1, String? data]) =>
-      send(data == null ? '${HMIProtocol.CMD_RESPONSE} $status'
-          : '${HMIProtocol.CMD_RESPONSE} $status $data');
+  void reply([int status = 1, String? data]) => send(data == null
+      ? '${HMIProtocol.CMD_RESPONSE} $status'
+      : '${HMIProtocol.CMD_RESPONSE} $status $data');
 
   void send(String line) => _socket.add(utf8.encode('$line\x00'));
 
@@ -96,7 +97,8 @@ void main() {
       wire.reply();
     });
 
-    test('opening the tuner sends tn, and a reconnect asks for it again', () async {
+    test('opening the tuner sends tn, and a reconnect asks for it again',
+        () async {
       final wire = await connect();
       expect(await wire.next(), HMIProtocol.CMD_TUNER_OFF);
       wire.reply();
@@ -114,7 +116,8 @@ void main() {
       again.reply();
     });
 
-    test('leaving the tuner sends tf and a reconnect then stays quiet', () async {
+    test('leaving the tuner sends tf and a reconnect then stays quiet',
+        () async {
       final wire = await connect();
       expect(await wire.next(), HMIProtocol.CMD_TUNER_OFF);
       wire.reply();
@@ -133,7 +136,8 @@ void main() {
       await again.expectSilence();
     });
 
-    test('a tf dropped while disconnected is replayed on the next connect', () async {
+    test('a tf dropped while disconnected is replayed on the next connect',
+        () async {
       final wire = await connect();
       expect(await wire.next(), HMIProtocol.CMD_TUNER_OFF);
       wire.reply();
@@ -228,7 +232,8 @@ void main() {
       expect(hmi.tunerRefFreq, 432);
     });
 
-    test('settings changed while disconnected are replayed on connect', () async {
+    test('settings changed while disconnected are replayed on connect',
+        () async {
       final wire = await connect();
       expect(await wire.next(), HMIProtocol.CMD_TUNER_OFF);
       wire.reply();
@@ -248,7 +253,9 @@ void main() {
       again.reply();
       expect(await again.next(), '${HMIProtocol.CMD_TUNER_REF_FREQ} 432');
       again.reply();
-      expect(await again.next(), '${HMIProtocol.CMD_MENU_ITEM_CHANGE} '
+      expect(
+          await again.next(),
+          '${HMIProtocol.CMD_MENU_ITEM_CHANGE} '
           '${HMIProtocol.MENU_ID_TUNER_MUTE} 1');
       again.reply();
       await again.expectSilence();
@@ -270,7 +277,8 @@ void main() {
       expect(hmi.tunerMute, isTrue);
 
       // the host can also push it as a plain menu item
-      wire.send('${HMIProtocol.CMD_MENU_ITEM_CHANGE} ${HMIProtocol.MENU_ID_TUNER_MUTE} 0');
+      wire.send(
+          '${HMIProtocol.CMD_MENU_ITEM_CHANGE} ${HMIProtocol.MENU_ID_TUNER_MUTE} 0');
       expect(await wire.next(), '${HMIProtocol.CMD_RESPONSE} 0');
       await Future<void>.delayed(const Duration(milliseconds: 20));
       expect(hmi.tunerMute, isFalse);
@@ -351,7 +359,8 @@ void main() {
       await wire.expectSilence();
 
       final saved = hmi.savePedalboardAs('My "Board"');
-      expect(await wire.next(), '${HMIProtocol.CMD_PEDALBOARD_SAVE_AS} My Board');
+      expect(
+          await wire.next(), '${HMIProtocol.CMD_PEDALBOARD_SAVE_AS} My Board');
       wire.reply(1);
       expect(await saved, isTrue);
 
@@ -501,8 +510,40 @@ void main() {
     });
   });
 
+  group('menu settings', () {
+    test('program change channels are cached and announced', () async {
+      final wire = await connect();
+      expect(await wire.next(), HMIProtocol.CMD_TUNER_OFF);
+      wire.reply();
+
+      final events = <MenuItemEvent>[];
+      final sub = hmi.onMenuItem.listen(events.add);
+
+      hmi.setPedalboardPrgCh(3);
+      expect(
+          await wire.next(),
+          '${HMIProtocol.CMD_MENU_ITEM_CHANGE} '
+          '${HMIProtocol.MENU_ID_PB_PRGCHNGE} 3');
+      hmi.setSnapshotPrgCh(4);
+      expect(
+          await wire.next(),
+          '${HMIProtocol.CMD_MENU_ITEM_CHANGE} '
+          '${HMIProtocol.MENU_ID_SNAPSHOT_PRGCHGE} 4');
+      await Future<void>.delayed(Duration.zero);
+
+      // The page is rebuilt when it is opened again, so the value has to be
+      // cached as well as announced.
+      expect(hmi.menuItemValue(HMIProtocol.MENU_ID_PB_PRGCHNGE), 3);
+      expect(hmi.menuItemValue(HMIProtocol.MENU_ID_SNAPSHOT_PRGCHGE), 4);
+      expect(events.map((event) => event.value), [3, 4]);
+
+      await sub.cancel();
+    });
+  });
+
   group('parameter setting', () {
-    test('setParameter sends cps, including the virtual :bypass port', () async {
+    test('setParameter sends cps, including the virtual :bypass port',
+        () async {
       final wire = await connect();
       expect(await wire.next(), HMIProtocol.CMD_TUNER_OFF);
       wire.reply();
@@ -583,7 +624,8 @@ void main() {
         '${HMIProtocol.CMD_CONTROL_SET} 3 0.500000',
       ]) {
         wire.send(command);
-        expect(await wire.next(), '${HMIProtocol.CMD_RESPONSE} 0', reason: command);
+        expect(await wire.next(), '${HMIProtocol.CMD_RESPONSE} 0',
+            reason: command);
       }
     });
 
@@ -651,7 +693,8 @@ void main() {
       expect(events, hasLength(1));
       expect(events.single.instance, 'bass');
       expect(events.single.paramUri, 'urn:param');
-      expect(events.single.path, '/var/lib/stom-pi/user-files/NAM Models/Bäss.nam');
+      expect(events.single.path,
+          '/var/lib/stom-pi/user-files/NAM Models/Bäss.nam');
 
       await sub.cancel();
     });

@@ -22,7 +22,11 @@ void main() {
     });
   });
 
-  Future<void> pumpHome(WidgetTester tester, PaneMode mode) async {
+  Future<void> pumpHome(
+    WidgetTester tester,
+    PaneMode mode, {
+    String backgroundAsset = 'assets/rust.jpg',
+  }) async {
     tester.view.physicalSize = const Size(800, 480);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -34,6 +38,7 @@ void main() {
             mode: mode,
             player: player,
             clockNow: () => DateTime(2026, 12, 10, 14, 5),
+            backgroundAsset: backgroundAsset,
           ),
         ),
       ),
@@ -104,11 +109,30 @@ void main() {
     expect(clock.bottom, moreOrLessEquals(480, epsilon: 0.1));
   });
 
+  testWidgets('draws the selected background asset', (tester) async {
+    await pumpHome(tester, PaneMode.one, backgroundAsset: 'assets/tweed.jpg');
+
+    final images = tester.widgetList<Image>(find.byType(Image)).toList();
+    expect(images, isNotEmpty);
+    expect(
+      (images.first.image as AssetImage).assetName,
+      'assets/tweed.jpg',
+    );
+  });
+
   testWidgets('the player pane shows an idle player', (tester) async {
     await pumpHome(tester, PaneMode.three);
 
     expect(find.text('Nothing playing'), findsOneWidget);
     expect(find.text('no BPM'), findsOneWidget);
-    expect(find.text('Tap for the player'), findsOneWidget);
+    expect(find.text('Tap for the player'), findsNothing);
+
+    // The transport buttons are the enlarged ones (no compact density).
+    final stop =
+        tester.widget<IconButton>(find.widgetWithIcon(IconButton, Icons.stop));
+    expect(stop.iconSize, 26);
+    final play = tester
+        .widget<IconButton>(find.widgetWithIcon(IconButton, Icons.play_arrow));
+    expect(play.iconSize, 30);
   });
 }

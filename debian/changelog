@@ -1,3 +1,113 @@
+stom-pi-hmi (1.0.0-32) unstable; urgency=medium
+
+  * MIDI settings: the clock source/send and the program-change channels are
+    seeded from the host's last `c` values when the page opens, and values set
+    from the HMI are announced/cached locally. The page is rebuilt from scratch
+    on every open, so without this it showed its defaults (Internal/Off) even
+    though the host still had the chosen channels — which looked like the
+    settings had not been saved.
+  * Pairs with a stom-pi-ui (mod-ui) change that pushes the profile values
+    (`set_profile_values`) after every HMI (re)connect: at boot `profile_apply`
+    runs before the companion app is connected, so that message used to be
+    lost and the HMI never learned the current channels.
+
+ -- Dataforte <info@dataforte.fi>  Fri, 11 Dec 2026 12:00:00 +0200
+
+stom-pi-hmi (1.0.0-31) unstable; urgency=medium
+
+  * MIDI settings: the Program Change Channels card lists Pedalboards before
+    Snapshots (the pedalboard mapping is the one the five-pedal MIDI board
+    uses).
+
+ -- Dataforte <info@dataforte.fi>  Fri, 11 Dec 2026 11:00:00 +0200
+
+stom-pi-hmi (1.0.0-30) unstable; urgency=medium
+
+  * Top bar: while the full pedalboard page is open (tapped from a Home pane),
+    the layout icon now shows the 1-pane icon, since that screen has a single
+    pane. Tapping it returns to Home with the stored split layout instead of
+    cycling, so opening the full page does not discard a 2- or 3-pane choice.
+
+ -- Dataforte <info@dataforte.fi>  Fri, 11 Dec 2026 10:00:00 +0200
+
+stom-pi-hmi (1.0.0-29) unstable; urgency=medium
+
+  * Home player pane: dropped the "Tap for the player" hint line and made the
+    stop / play-pause buttons larger (26/30 px icons at the standard 48 px tap
+    target instead of the compact 40 px one).
+
+ -- Dataforte <info@dataforte.fi>  Fri, 11 Dec 2026 09:00:00 +0200
+
+stom-pi-hmi (1.0.0-28) unstable; urgency=medium
+
+  * Settings page (drawer, Settings icon): choose the background drawn behind
+    the pedalboards. The four shipped JPEGs (1200 px wide) are rusted metal,
+    wood planks, black diamond plate and tweed; the choice is stored in
+    ~/.config/stom-pi-hmi/background.json (default rust) and used by the Home
+    panes and the full pedalboard page.
+  * Assets: pedalboard.jpg / pedalboard.png replaced by content-named rust.jpg
+    and wood.jpg (JPEG only), plus black-diamond.jpg and tweed.jpg resized from
+    the workspace background-*.jpg photos. The duplicate background.jpg was not
+    shipped twice.
+
+ -- Dataforte <info@dataforte.fi>  Fri, 11 Dec 2026 08:00:00 +0200
+
+stom-pi-hmi (1.0.0-27) unstable; urgency=medium
+
+  * Clock pane: drop the "clock only" face; tapping now cycles clock+date →
+    CPU/memory → back. The date is always shown with the time.
+
+ -- Dataforte <info@dataforte.fi>  Thu, 10 Dec 2026 23:00:00 +0200
+
+stom-pi-hmi (1.0.0-26) unstable; urgency=medium
+
+  * Program boxes: keep them square-ish in the 2- and 3-pane layouts. The box
+    side is capped by the slot width and the row is centred in the lower half,
+    instead of stretching each box to the full half-height (~87 px squares in
+    the 60% pane, ~152 px on the full page); names use two lines below 110 px
+    and three above, and tiny boxes drop the name rather than overflowing.
+
+ -- Dataforte <info@dataforte.fi>  Thu, 10 Dec 2026 22:30:00 +0200
+
+stom-pi-hmi (1.0.0-25) unstable; urgency=medium
+
+  * Network page (was Wi-Fi): besides the web-UI QR it can now turn the Pi
+    into a WPA2 access point for venues without Wi-Fi. It is started/stopped
+    manually; starting it takes wlan0 over (station Wi-Fi is disconnected until
+    stop or reboot) and NetworkManager's shared mode gives clients DHCP/DNS
+    (10.42.0.x) and NAT through Ethernet when present. The page shows the SSID,
+    the generated password, a WIFI: join QR and the web-UI URL.
+  * New root helper /usr/libexec/stom-pi-ap (status|start|stop) and the exact
+    sudoers rule for the stom-pi service account. The NM profile is
+    `stom-pi-ap` (autoconnect off) and the password lives in
+    /etc/stom-pi/ap.pass; SSID/device/band are in /etc/stom-pi/ap.conf.
+  * Pi package Depends on network-manager, dnsmasq-base and wpasupplicant; the
+    hand-staged .deb declares /etc/stom-pi/ap.conf as a conffile. Purge removes
+    the generated password and the NM profile.
+  * The web-UI URL now follows MOD_DEVICE_WEBSERVER_PORT from
+    /etc/default/stom-pi (default 80) instead of a hardcoded :8888.
+
+ -- Dataforte <info@dataforte.fi>  Thu, 10 Dec 2026 22:00:00 +0200
+
+stom-pi-hmi (1.0.0-24) unstable; urgency=medium
+
+  * Drawer: Snapshots now sits above Banks (Home, Snapshots, Banks, then the
+    rest), since switching snapshot is part of playing a pedalboard rather
+    than a bank-management action.
+
+ -- Dataforte <info@dataforte.fi>  Thu, 10 Dec 2026 20:30:00 +0200
+
+stom-pi-hmi (1.0.0-23) unstable; urgency=medium
+
+  * Drawer: the separate "Home layout" tile and the redundant "Pedalboards"
+    entry are gone. A single Home entry (Home icon) opens the split Home and
+    its sub-label shows the current layout ("Layout: 2 panes"); the layout is
+    still cycled with the toolbar icon, which is also shown on the full
+    pedalboard page. The full pedalboard page is opened from the Home pane
+    (tap/expand button) and keeps Home selected in the drawer while open.
+
+ -- Dataforte <info@dataforte.fi>  Thu, 10 Dec 2026 20:00:00 +0200
+
 stom-pi-hmi (1.0.0-22) unstable; urgency=medium
 
   * Home layout: in 2- and 3-pane modes the main (pedalboard) pane now takes

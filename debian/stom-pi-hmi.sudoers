@@ -1,7 +1,9 @@
-# stom-pi-hmi: allow the service account to run power commands without a
-# password prompt, as invoked by the HMI app (power-off dialog and exit-to-shell).
+# stom-pi-hmi: allow the service account to run power commands and the Wi-Fi
+# access point helper without a password prompt, as invoked by the HMI app
+# (power-off dialog, exit-to-shell and the Network page).
 # Managed by dpkg; removed automatically when stom-pi-hmi is remove/purged.
 stom-pi ALL=(root) NOPASSWD: /usr/sbin/shutdown now, \
     /usr/sbin/reboot, \
     /bin/systemctl stop stom-pi-hmi.service, \
-    /usr/bin/systemctl stop stom-pi-hmi.service
+    /usr/bin/systemctl stop stom-pi-hmi.service, \
+    /usr/libexec/stom-pi-ap

@@ -38,7 +38,11 @@ lib/
 ├── bypass.dart                # Quick bypass and channel bypass widget
 ├── midi_settings.dart         # MIDI clock source/send settings widget
 ├── profiles.dart              # User profiles widget
-├── qr.dart                    # Wi-Fi QR code widget
+├── network.dart               # Network page: web URL/QR + Wi-Fi access point
+├── access_point.dart          # AccessPointClient over sudo + status parser
+├── settings.dart              # Settings page (pedalboard background picker)
+├── backgrounds.dart           # AppBackground list + background.json store
+├── qr.dart                    # QR card widget (light background, quiet zone)
 └── gpio_client.dart           # GPIO client for hardware buttons
 ```
 
@@ -142,7 +146,13 @@ Event streams:
 - `onSnapshots` - snapshot list updates
 - `onMenuItem` - menu item value changes (tempo, bypass, MIDI settings). mod-ui
   packs eight id/value pairs into one `c` message on profile apply, so all
-  pairs must be read, not just the first two
+  pairs must be read, not just the first two. The last value per id is cached
+  (`menuItemValue(id)`), because settings pages are rebuilt when the drawer
+  opens them: the MIDI page seeds its clock/program-change controls from the
+  cache instead of showing defaults. The values the HMI sends itself are
+  announced (cached) too, since mod-ui does not echo them. The mod-ui fork also
+  pushes `set_profile_values` after every HMI (re)connect — at boot
+  `profile_apply` runs before the companion app is connected.
 
 Outgoing commands:
 - `loadPedalboard(index, {bankId})` - load pedalboard (`pb <bank> <index>`);
@@ -271,14 +281,19 @@ disk (`HmiReply.notConnected` / `HmiReply.lost` mean it was not saved). Save-as
 additionally needs `resync(refreshHostListing: true)` because the title/path and
 the bank entry change.
 
-## Widget Index (drawer order)
+## Widget Index
+
+The drawer order is: **Home** (index 10), Snapshots, Banks, Tuner, Player,
+MIDI, Bypass, Profiles, Network, Settings, Power (with dividers after Banks,
+after Player and before Settings). Index 0 is not in the drawer: it is the
+full-width pedalboard page opened from the Home pane (tap the artwork or the
+expand button), which keeps Home selected in the drawer.
 
 | Index | Widget | Icon | Description |
 |-------|--------|------|-------------|
-| 10 | HomeWidget | home | Split Home screen, 1–3 panes (startup page) |
-| 0 | PedalboardsWidget | music_note | Pedalboard list/switcher (full page) |
+| 0 | PedalboardsWidget | — | Full-width pedalboard page (opened from the Home pane, not the drawer) |
 | 1 | BanksWidget | folder | Bank selection |
-| 2 | qrWidget | wifi | Wi-Fi QR code |
+| 2 | NetworkPage | wifi | Web UI address/QR and the Wi-Fi access point |
 | 3 | TunerWidget | tune | Chromatic tuner |
 | 4 | SnapshotsWidget | camera | Snapshot management |
 | 5 | TransportWidget | speed | Tempo/transport control |
@@ -286,6 +301,8 @@ the bank entry change.
 | 7 | MIDISettingsWidget | piano | MIDI clock settings |
 | 8 | ProfilesWidget | person | User profiles |
 | 9 | PlayerWidget | library_music | Backing-track player (outside the pedalboard) |
+| 10 | HomeWidget | home | Split Home screen, 1–3 panes (startup page); the drawer entry's subtitle shows the current layout |
+| 11 | SettingsPage | settings | Settings: pedalboard background picker |
 
 ## Home / split pane layout
 The startup page is a split Home screen (`home.dart`) in the style of Android
@@ -294,10 +311,14 @@ Auto: up to three side-by-side panes. An AppBar icon cycles the layout
 (`{"panes": 2}`; `PaneLayoutStore.loadSync()` in `main.dart`'s `initState`, so
 the first frame already has it). The icon is shown on Home **and** on the
 full-screen pedalboard page (index 0), because in one-pane mode that page looks
-identical to Home: a tap on a pane (or the drawer's "Pedalboards", or a program
-change from another page) moves there, which used to look like the icon had
-vanished. Tapping it always lands on Home so the result is visible, and the
-drawer has a "Home layout" tile (current count, tap to cycle) as the fallback.
+identical to Home: tapping a pane (or a program change from another page) moves
+there, which used to look like the icon had vanished. On the full page the icon
+is drawn as the **1-pane** icon (that screen has a single pane); tapping it
+returns to Home with the stored split layout, without cycling, so peeking at the
+full page cannot discard a 2/3-pane choice. The drawer has a single **Home**
+entry (Home icon) whose subtitle is `_paneMode.tooltip` ("Layout: 2 panes"); the
+layout is cycled only with the toolbar icon on Home. The redundant "Pedalboards"
+drawer entry is gone — the full pedalboard page is opened from the Home pane.
 
 - **Fixed priority** (`PaneMode.panes`): the pedalboard is always pane 1; the
   player joins in 2-pane mode and the clock only in 3-pane mode (the clock is
@@ -321,12 +342,12 @@ drawer has a "Home layout" tile (current count, tap to cycle) as the fallback.
   title, BPM/count-in, progress, play/pause, stop and (only at ≥300 px) volume.
   Tapping it opens the full player page. Because of the pane, the AppBar
   now-playing strip is hidden whenever the player pane is visible.
-- **Clock pane** (`clock_pane.dart`) cycles three faces on tap (session state,
-  not persisted): **clock+date** → **clock only** → **CPU/memory** → back.
-  The clock is 24-hour `HH:mm` + weekday/date in local system time (no `intl`
-  dependency, no seconds) and redraws only when the minute or the day changes;
-  the CPU/memory face polls `system_stats.dart` once a second (green/orange/red
-  bars, CPU from the `/proc/stat` tick delta, memory used from `MemAvailable`).
+- **Clock pane** (`clock_pane.dart`) cycles two faces on tap (session state,
+  not persisted): **clock+date** → **CPU/memory** → back. The clock is 24-hour
+  `HH:mm` + weekday/date in local system time (no `intl` dependency, no
+  seconds) and redraws only when the minute or the day changes; the CPU/memory
+  face polls `system_stats.dart` once a second (green/orange/red bars, CPU from
+  the `/proc/stat` tick delta, memory used from `MemAvailable`).
   `system_stats.dart` exposes `parseProcStat`/`parseProcMeminfo` and an
   injectable reader, so the meters are tested without a Pi.
 - MIDI `pchng`/pedalboard loads and bank picks no longer navigate away when
@@ -342,6 +363,78 @@ drawer has a "Home layout" tile (current count, tap to cycle) as the fallback.
   fixed 1–5 numbers, per-slot accent colours and highlight, empty slots, tap),
   `test/home_widget_test.dart` (pane composition, the compact flag per mode,
   and the 1/2/3 geometry: 60 % main pane, player over clock on the right).
+
+## Network page and Wi-Fi access point
+The drawer's **Network** page (`network.dart`, index 2) shows the web-UI address
+as a QR and can turn the Pi into a WPA2 access point for venues with no Wi-Fi.
+On the 800 px screen the page is two columns (web address | access point).
+
+- **System side** (Pi package only): `/usr/libexec/stom-pi-ap` implements
+  `status|start|stop` and is the only privileged part. The sudoers drop-in
+  (`debian/stom-pi-hmi.sudoers`) allows exactly that path, so the HMI runs
+  `sudo -n /usr/libexec/stom-pi-ap …`, like shutdown/reboot.
+- **NetworkManager shared mode**: `start` creates/updates the `stom-pi-ap`
+  profile (`wifi.mode ap`, WPA2, `ipv4.method shared`, `ipv6.method ignore`,
+  `connection.autoconnect no`) and brings it up. NM then provides DHCP/DNS for
+  the clients (10.42.0.0/24, Pi at 10.42.0.1) and NATs them through Ethernet
+  when it is connected. The AP is **exclusive**: starting it disconnects the
+  station Wi-Fi (the helper records the previous connection and restores it on
+  stop or on a failed start). `autoconnect no` means a reboot returns to the
+  normal Wi-Fi.
+- **Credentials**: the SSID comes from `/etc/stom-pi/ap.conf`
+  (`STOM_PI_AP_SSID`, default `Stom-Pi`; also `STOM_PI_AP_DEVICE` and
+  `STOM_PI_AP_BAND`). The WPA2 password is generated on first start (16 hex
+  characters) into `/etc/stom-pi/ap.pass` (0600) and only reaches the HMI
+  through `sudo -n … status`; delete the file to rotate it. `status`/`start`
+  return `supported=`, `active=`, `ssid=`, `password=`, `ip=` and `url=` lines
+  which `access_point.dart` parses; the page shows the join QR
+  (`WIFI:T:WPA;S:…;P:…;;`) and the URL once active.
+- **Web port**: `network.dart` reads `MOD_DEVICE_WEBSERVER_PORT` from
+  `/etc/default/stom-pi` (default 80) so the QR/URL match the launcher; this
+  also replaces the old hardcoded `:8888` in the Wi-Fi QR.
+- **Activation is manual only** (no boot fallback), and the station+AP
+  combination is not attempted: the single `wlan0` is either a client or an AP.
+- **Packaging**: the Pi package Depends on `network-manager`, `dnsmasq-base`
+  (NM's shared mode) and `wpasupplicant`; `debian/rules` and
+  `debian/build-deb.sh` install the helper and `/etc/stom-pi/ap.conf`, and the
+  hand-staged path declares `ap.conf` in `DEBIAN/conffiles` (the pre-existing
+  sudoers/ld.so files stay plain so this upgrade cannot turn into a conffile
+  prompt that keeps an old sudoers). Purge removes the generated password and
+  NM profile.
+- **Tests**: `test/access_point_test.dart` (status parsing, QR escaping, the
+  sudo invocation, error mapping, conffile port) and
+  `test/network_page_test.dart` (idle → start, active → stop, unsupported
+  device, helper error) with an injected runner. The helper is `sh -n` and
+  shellcheck clean; verify on the Pi with
+  `sudo /usr/libexec/stom-pi-ap status|start|stop` and
+  `journalctl -u stom-pi-hmi`.
+
+## Settings page and pedalboard backgrounds
+The drawer's **Settings** page (index 11, `settings.dart`) is where app options
+live; today it only picks the background drawn behind the pedalboards.
+
+- **Assets**: `assets/rust.jpg`, `wood.jpg`, `black-diamond.jpg`, `tweed.jpg`
+  (1200 px wide, JPEG q85; the sources are the workspace-root `background-*.jpg`
+  photos). `rust.jpg` was `pedalboard.jpg` and `wood.jpg` was `pedalboard.png`
+  (the old PNG was the same dark wood planks as `background-wood.jpg`); the
+  files are now named by content and all JPEG. `background.jpg` duplicates
+  `background-wood.jpg`, so it is not shipped twice.
+- **Model/store**: `backgrounds.dart` holds `appBackgrounds` (id, asset, label;
+  default id `rust`), `backgroundForId()` and `BackgroundStore`, which persists
+  `{"id": …}` in `~/.config/stom-pi-hmi/background.json` (separate from the pane
+  layout's `ui.json`; corrupt or unknown ids fall back to `rust`).
+- **Propagation**: `main.dart` owns `_backgroundId` (sync load in `initState`),
+  passes `backgroundAsset` through `HomeWidget` into `PedalboardsWidget` (page
+  artwork and loading placeholder) and gives the same asset to the full
+  pedalboard page (index 0). `_onBackgroundSelected` setState()s and saves, so
+  the Home pane picks the new background up on the next build.
+- **UI**: a `GridView` of cover-cropped thumbnails with the label on a scrim;
+  the current one has an orange border and a check. Tapping only calls back —
+  the parent owns persistence.
+- **Tests**: `test/backgrounds_test.dart` (the four assets load from the
+  bundle, id fallback, store round-trip/corrupt), `test/settings_page_test.dart`
+  (labels, selected marker, tap callback) and a `home_widget_test.dart` case
+  asserting the chosen asset reaches the background `Image`.
 
 ## Backing-track player (player.dart + track_player.dart)
 A practice/backing-track player that is **orthogonal to the pedalboard**: it
@@ -435,10 +528,13 @@ Key packages:
   6–10, …) that contains the current page, so a 5-pedal footswitch's PC 1–5
   maps to the names on screen; the box numbers are always 1–5, and each slot has
   its own accent colour (orange, green, blue, red, silver — `programSlotColors`)
-  used for the number and, when loaded, the border/background highlight. Tapping
-  a box animates the PageView to that pedalboard, which sends the same `pb` load
-  as a swipe. The transport bar overlays the bottom and the page content stops
-  above it.
+  used for the number and, when loaded, the border/background highlight. The
+  boxes stay **square** (side capped by the slot width, e.g. ~87 px in the
+  60 % pane and ~152 px on the full page) and are centred in the lower half, so
+  the split layouts do not stretch them into tall columns; names are two lines
+  below 110 px and three above. Tapping a box animates the PageView to that
+  pedalboard, which sends the same `pb` load as a swipe. The transport bar
+  overlays the bottom and the page content stops above it.
 - Edit mode: horizontal scrolling list of pedal cards with screenshots
 - Pedal editor: opens PedalEditorWidget for parameter editing
 - Listens to `onPedalboardLoad` and `onPedalboardClear` HMI events

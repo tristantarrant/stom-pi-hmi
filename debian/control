@@ -10,6 +10,9 @@ Architecture: arm64
 Build-Profiles: <!desktop>
 Depends: ${misc:Depends},
          sudo,
+         network-manager,
+         dnsmasq-base,
+         wpasupplicant,
          stom-pi-ui,
          libdrm2,
          libgbm1,

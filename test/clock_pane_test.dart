@@ -20,7 +20,7 @@ void main() {
     expect(find.text('Thursday, 10 December 2026'), findsOneWidget);
   });
 
-  testWidgets('tap cycles clock+date → clock only → CPU/memory → clock+date',
+  testWidgets('tap cycles clock+date → CPU/memory → clock+date',
       (tester) async {
     await tester.pumpWidget(pane(
       now: () => DateTime(2026, 12, 10, 14, 5, 30),
@@ -28,26 +28,22 @@ void main() {
     ));
 
     // 1. clock + date
+    expect(find.text('14:05'), findsOneWidget);
     expect(find.text('Thursday, 10 December 2026'), findsOneWidget);
 
-    // 2. clock only
-    await tester.tap(find.byType(ClockPane));
-    await tester.pump(const Duration(milliseconds: 200));
-    expect(find.text('14:05'), findsOneWidget);
-    expect(find.text('Thursday, 10 December 2026'), findsNothing);
-
-    // 3. CPU + memory (no clock)
+    // 2. CPU + memory (no clock, no date)
     await tester.tap(find.byType(ClockPane));
     await tester.pump();
     expect(find.text('14:05'), findsNothing);
+    expect(find.text('Thursday, 10 December 2026'), findsNothing);
     expect(find.text('CPU'), findsOneWidget);
     expect(find.text('25%'), findsOneWidget);
     expect(find.text('MEM'), findsOneWidget);
     expect(find.text('50%'), findsOneWidget);
 
-    // 4. back to clock + date
+    // 3. back to clock + date
     await tester.tap(find.byType(ClockPane));
-    await tester.pump(const Duration(milliseconds: 200));
+    await tester.pump();
     expect(find.text('14:05'), findsOneWidget);
     expect(find.text('Thursday, 10 December 2026'), findsOneWidget);
     expect(find.text('CPU'), findsNothing);
@@ -61,8 +57,9 @@ void main() {
     // A corner of the pane, far away from the centred text.
     final topLeft = tester.getTopLeft(find.byType(ClockPane));
     await tester.tapAt(topLeft + const Offset(20, 20));
-    await tester.pump(const Duration(milliseconds: 200));
+    await tester.pump();
     expect(find.text('Thursday, 10 December 2026'), findsNothing);
+    expect(find.text('CPU'), findsOneWidget);
   });
 
   testWidgets('redraws when the minute changes', (tester) async {
@@ -84,9 +81,7 @@ void main() {
       stats: () => SystemStats(cpu: cpu, memory: memory),
     ));
 
-    // Enter the system face (clock+date → clock → system).
-    await tester.tap(find.byType(ClockPane));
-    await tester.pump(const Duration(milliseconds: 200));
+    // Enter the system face (clock+date → system).
     await tester.tap(find.byType(ClockPane));
     await tester.pump();
     expect(find.text('20%'), findsOneWidget);
@@ -105,8 +100,6 @@ void main() {
       stats: () => const SystemStats(),
     ));
 
-    await tester.tap(find.byType(ClockPane));
-    await tester.pump(const Duration(milliseconds: 200));
     await tester.tap(find.byType(ClockPane));
     await tester.pump();
 

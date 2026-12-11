@@ -28,7 +28,24 @@ class _MIDISettingsWidgetState extends State<MIDISettingsWidget> {
   @override
   void initState() {
     super.initState();
+    _seedFromHost();
     _subscribe();
+  }
+
+  /// Seeds the controls from the host's last known menu-item values: the page
+  /// is rebuilt every time it is opened, and the host only pushes these on a
+  /// profile change or (with the mod-ui fix) after a (re)connect.
+  void _seedFromHost() {
+    final hmi = widget.hmiServer;
+    if (hmi == null) return;
+    final clockSource = hmi.menuItemValue(HMIProtocol.MENU_ID_MIDI_CLK_SOURCE);
+    if (clockSource is num) _clockSource = clockSource.toInt();
+    final clockSend = hmi.menuItemValue(HMIProtocol.MENU_ID_MIDI_CLK_SEND);
+    if (clockSend is num) _clockSend = clockSend != 0;
+    final snapshot = hmi.menuItemValue(HMIProtocol.MENU_ID_SNAPSHOT_PRGCHGE);
+    if (snapshot is num) _snapshotPrgCh = snapshot.toInt();
+    final pedalboard = hmi.menuItemValue(HMIProtocol.MENU_ID_PB_PRGCHNGE);
+    if (pedalboard is num) _pedalboardPrgCh = pedalboard.toInt();
   }
 
   void _subscribe() {
@@ -74,7 +91,7 @@ class _MIDISettingsWidgetState extends State<MIDISettingsWidget> {
       _snapshotPrgCh = value;
     });
     _log.info('Setting snapshot program change channel to $value');
-    widget.hmiServer?.setMenuItem(HMIProtocol.MENU_ID_SNAPSHOT_PRGCHGE, value);
+    widget.hmiServer?.setSnapshotPrgCh(value);
   }
 
   void _setPedalboardPrgCh(int value) {
@@ -82,7 +99,7 @@ class _MIDISettingsWidgetState extends State<MIDISettingsWidget> {
       _pedalboardPrgCh = value;
     });
     _log.info('Setting pedalboard program change channel to $value');
-    widget.hmiServer?.setMenuItem(HMIProtocol.MENU_ID_PB_PRGCHNGE, value);
+    widget.hmiServer?.setPedalboardPrgCh(value);
   }
 
   void _toggleClockSend() {
@@ -199,16 +216,17 @@ class _MIDISettingsWidgetState extends State<MIDISettingsWidget> {
                 ),
                 const SizedBox(height: 8),
                 _buildChannelSelector(
+                  title: 'Pedalboards',
+                  subtitle:
+                      'Program changes switch pedalboards on this channel',
+                  value: _pedalboardPrgCh,
+                  onChanged: _setPedalboardPrgCh,
+                ),
+                _buildChannelSelector(
                   title: 'Snapshots',
                   subtitle: 'Program changes switch snapshots on this channel',
                   value: _snapshotPrgCh,
                   onChanged: _setSnapshotPrgCh,
-                ),
-                _buildChannelSelector(
-                  title: 'Pedalboards',
-                  subtitle: 'Program changes switch pedalboards on this channel',
-                  value: _pedalboardPrgCh,
-                  onChanged: _setPedalboardPrgCh,
                 ),
               ],
             ),

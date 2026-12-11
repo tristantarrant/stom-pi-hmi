@@ -35,6 +35,7 @@ class HomeWidget extends StatelessWidget {
     this.onOpenPlayer,
     this.player,
     this.clockNow,
+    this.backgroundAsset = 'assets/rust.jpg',
   });
 
   final PaneMode mode;
@@ -59,6 +60,9 @@ class HomeWidget extends StatelessWidget {
 
   /// Clock source for tests; defaults to [DateTime.now].
   final DateTime Function()? clockNow;
+
+  /// JPEG asset drawn behind the pedalboards (see `backgrounds.dart`).
+  final String backgroundAsset;
 
   @override
   Widget build(BuildContext context) {
@@ -113,6 +117,7 @@ class HomeWidget extends StatelessWidget {
           // split it drops the stats overlay, edit FAB and transport editor.
           compact: mode != PaneMode.one,
           onOpenFull: onOpenPedalboards,
+          backgroundAsset: backgroundAsset,
         );
       case HomePane.player:
         return PlayerPane(

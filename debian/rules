@@ -47,6 +47,9 @@ override_dh_auto_install:
 	install -D -m 644 debian/stom-pi-hmi.conf debian/stom-pi-hmi/etc/ld.so.conf.d/stom-pi-hmi.conf
 	# sudoers drop-in must be mode 0440 or sudo ignores it; name must not contain a dot
 	install -D -m 0440 debian/stom-pi-hmi.sudoers debian/stom-pi-hmi/etc/sudoers.d/stom-pi-hmi
+	# Wi-Fi access point helper (root, via the sudoers drop-in) + conffile
+	install -D -m 755 debian/stom-pi-ap debian/stom-pi-hmi/usr/libexec/stom-pi-ap
+	install -D -m 644 debian/stom-pi-ap.conf debian/stom-pi-hmi/etc/stom-pi/ap.conf
 
 override_dh_strip:
 	# Skip stripping pre-built arm64 binaries

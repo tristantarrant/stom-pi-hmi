@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:logging/logging.dart';
+import 'package:stom_pi_hmi/backgrounds.dart';
 import 'package:stom_pi_hmi/bank.dart';
 import 'package:stom_pi_hmi/banks.dart';
 import 'package:stom_pi_hmi/bypass.dart';
@@ -18,12 +19,12 @@ import 'package:stom_pi_hmi/pane_layout.dart';
 import 'package:stom_pi_hmi/pedalboards.dart';
 import 'package:stom_pi_hmi/player.dart';
 import 'package:stom_pi_hmi/profiles.dart';
-import 'package:stom_pi_hmi/qr.dart';
+import 'package:stom_pi_hmi/network.dart';
+import 'package:stom_pi_hmi/settings.dart';
 import 'package:stom_pi_hmi/version.dart';
 import 'package:stom_pi_hmi/snapshots.dart';
 import 'package:stom_pi_hmi/track_player.dart';
 import 'package:stom_pi_hmi/tuner.dart';
-
 
 const appName = 'Stom-Pi';
 const accentColor = Colors.orange;
@@ -96,7 +97,9 @@ class UI extends StatelessWidget {
     return MaterialApp(
       title: appName,
       theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: accentColor, brightness: Brightness.dark).copyWith(
+        colorScheme: ColorScheme.fromSeed(
+                seedColor: accentColor, brightness: Brightness.dark)
+            .copyWith(
           primary: accentColor,
           primaryContainer: accentColor,
           onPrimaryContainer: Colors.black,
@@ -120,16 +123,19 @@ class PiEdeUI extends StatefulWidget {
 class _PiEdeUIState extends State<PiEdeUI> {
   final HMIServer hmiServer = HMIServer.init();
   final GPIOClient gpioClient = GPIOClient.init();
-  final Widget qrWidget = Center(child: LocalAddressQRWidget());
   final _scaffoldKey = GlobalKey<ScaffoldState>();
 
   /// Drawer index of the split Home screen (the startup page). The other
   /// indexes are the full pages listed in the drawer.
   static const int _homePage = 10;
+  static const int _settingsPage = 11;
 
   final PaneLayoutStore _paneLayoutStore = PaneLayoutStore();
   PaneMode _paneMode = PaneMode.one;
+  final BackgroundStore _backgroundStore = BackgroundStore();
+  String _backgroundId = defaultBackgroundId;
   int _selectedWidget = _homePage;
+
   /// AppBar title. The pedalboards view is the home screen and keeps the
   /// product name; every other page shows its own title.
   String _title = appName;
@@ -170,6 +176,7 @@ class _PiEdeUIState extends State<PiEdeUI> {
     // Synchronous so the saved split layout is there on the first frame (an
     // async load would flash the one-pane layout).
     _paneMode = _paneLayoutStore.loadSync();
+    _backgroundId = _backgroundStore.loadSync();
     _loadBanks();
     _subscribeToHmiEvents();
     // Load the saved output/volume selection and the JACK port list early, so
@@ -219,14 +226,16 @@ class _PiEdeUIState extends State<PiEdeUI> {
         final byId = banks.where((b) => b.id == selectedId).firstOrNull;
         final sameBank = byId != null &&
             !byId.isDivider &&
-            (currentName.isEmpty || hwTitle(byId.title) == hwTitle(currentName));
+            (currentName.isEmpty ||
+                hwTitle(byId.title) == hwTitle(currentName));
         if (!sameBank) {
           final byName = banks
               .where((b) =>
                   currentName.isNotEmpty &&
                   hwTitle(b.title) == hwTitle(currentName))
               .firstOrNull;
-          final fallback = byName ?? banks.where((b) => !b.isDivider).firstOrNull;
+          final fallback =
+              byName ?? banks.where((b) => !b.isDivider).firstOrNull;
           if (fallback != null) selectedId = fallback.id;
         }
       }
@@ -249,7 +258,8 @@ class _PiEdeUIState extends State<PiEdeUI> {
       // "All Pedalboards" whenever the loaded board is not in the bank it has
       // recorded, which must not move the drawer's selection.
       final keepSelection = _bankChosenByUser && hostBank != _currentBankId;
-      log.info("Main: initial state: bank=$hostBank index=${event.pedalboardIndex}"
+      log.info(
+          "Main: initial state: bank=$hostBank index=${event.pedalboardIndex}"
           "${keepSelection ? ' (keeping $_currentBankId)' : ''}");
       if (!keepSelection) {
         // Let the next `b` listing accept this id instead of re-resolving the
@@ -283,7 +293,8 @@ class _PiEdeUIState extends State<PiEdeUI> {
 
     hmiServer.onPedalboardLoad.listen((event) {
       if (!mounted) return;
-      log.info("Main: pedalboard load event: index=${event.index}, uri=${event.uri}");
+      log.info(
+          "Main: pedalboard load event: index=${event.index}, uri=${event.uri}");
       _closeDrawerIfOpen();
       setState(() {
         _activePedalboardIndex = event.index;
@@ -365,6 +376,28 @@ class _PiEdeUIState extends State<PiEdeUI> {
     log.info('Home layout: ${_paneMode.number} pane(s)');
   }
 
+  /// Toolbar layout button.
+  ///
+  /// On Home it cycles 1 → 2 → 3. The full pedalboard page (index 0) is a
+  /// single pane, so there it is drawn as the 1-pane icon; tapping it returns
+  /// to Home with the stored split layout instead of cycling (peeking at the
+  /// full page must not throw the 2/3-pane choice away).
+  Widget _buildLayoutAction() {
+    final fullPage = _selectedWidget == 0;
+    final mode = fullPage ? PaneMode.one : _paneMode;
+    final tooltip = fullPage
+        ? (_paneMode == PaneMode.one
+            ? 'Layout: 1 pane'
+            : 'Layout: 1 pane — tap to return to the split Home')
+        : '${_paneMode.tooltip} — tap to cycle';
+    return IconButton(
+      visualDensity: VisualDensity.compact,
+      tooltip: tooltip,
+      icon: Icon(mode.icon, size: 20),
+      onPressed: fullPage ? _onHome : _cyclePaneMode,
+    );
+  }
+
   void _onPedalboard() {
     setState(() {
       _selectedWidget = 0;
@@ -379,11 +412,27 @@ class _PiEdeUIState extends State<PiEdeUI> {
     });
   }
 
-  void _onWiFi() {
+  void _onNetwork() {
     setState(() {
       _selectedWidget = 2;
-      _title = 'Wi-Fi';
+      _title = 'Network';
     });
+  }
+
+  void _onSettings() {
+    setState(() {
+      _selectedWidget = _settingsPage;
+      _title = 'Settings';
+    });
+  }
+
+  /// Applies a background picked on the Settings page and remembers it.
+  void _onBackgroundSelected(AppBackground background) {
+    setState(() {
+      _backgroundId = background.id;
+    });
+    _backgroundStore.save(background.id);
+    log.info('Background: ${background.id}');
   }
 
   void _onTuner() {
@@ -428,7 +477,8 @@ class _PiEdeUIState extends State<PiEdeUI> {
     });
   }
 
-  Widget _powerButton(IconData icon, String label, Color color, VoidCallback onPressed) {
+  Widget _powerButton(
+      IconData icon, String label, Color color, VoidCallback onPressed) {
     return Expanded(
       child: InkWell(
         onTap: onPressed,
@@ -462,7 +512,9 @@ class _PiEdeUIState extends State<PiEdeUI> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                const Text('Power', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+                const Text('Power',
+                    style:
+                        TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
                 const SizedBox(height: 20),
                 Row(
                   children: [
@@ -479,12 +531,14 @@ class _PiEdeUIState extends State<PiEdeUI> {
                 const SizedBox(height: 12),
                 Row(
                   children: [
-                    _powerButton(Icons.restart_alt, 'Restart', Colors.orange, () {
+                    _powerButton(Icons.restart_alt, 'Restart', Colors.orange,
+                        () {
                       Navigator.of(dialogContext).pop();
                       _runPowerCommand('reboot');
                     }),
                     const SizedBox(width: 12),
-                    _powerButton(Icons.power_settings_new, 'Shutdown', Colors.red, () {
+                    _powerButton(
+                        Icons.power_settings_new, 'Shutdown', Colors.red, () {
                       Navigator.of(dialogContext).pop();
                       _runPowerCommand('shutdown');
                     }),
@@ -545,6 +599,7 @@ class _PiEdeUIState extends State<PiEdeUI> {
               _bpb = bpb;
             });
           },
+          backgroundAsset: backgroundForId(_backgroundId).asset,
         );
       case 1:
         return BanksWidget(
@@ -555,7 +610,7 @@ class _PiEdeUIState extends State<PiEdeUI> {
           onBankSelected: _onBankSelected,
         );
       case 2:
-        return qrWidget;
+        return const NetworkPage();
       case 3:
         return TunerWidget(hmiServer: hmiServer);
       case 4:
@@ -599,6 +654,12 @@ class _PiEdeUIState extends State<PiEdeUI> {
           },
           onOpenPedalboards: _onPedalboard,
           onOpenPlayer: _onPlayer,
+          backgroundAsset: backgroundForId(_backgroundId).asset,
+        );
+      case _settingsPage:
+        return SettingsPage(
+          backgroundId: _backgroundId,
+          onBackgroundSelected: _onBackgroundSelected,
         );
       default:
         return const Center(child: Text('Unknown view'));
@@ -627,12 +688,7 @@ class _PiEdeUIState extends State<PiEdeUI> {
           if (!(_selectedWidget == _homePage && _paneMode != PaneMode.one))
             _NowPlayingAction(onOpen: _onPlayer),
           if (_selectedWidget == _homePage || _selectedWidget == 0)
-            IconButton(
-              visualDensity: VisualDensity.compact,
-              tooltip: '${_paneMode.tooltip} — tap to cycle',
-              icon: Icon(_paneMode.icon, size: 20),
-              onPressed: _cyclePaneMode,
-            ),
+            _buildLayoutAction(),
           Center(
             child: ConstrainedBox(
               // A long bank title must not crowd the toolbar actions out.
@@ -661,33 +717,25 @@ class _PiEdeUIState extends State<PiEdeUI> {
             ListTile(
               leading: const Icon(Icons.home),
               title: const Text('Home'),
-              selected: _selectedWidget == _homePage,
+              // The layout is cycled with the toolbar icon on Home (and on the
+              // full pedalboard page); the drawer only reports the current one.
+              subtitle: Text(_paneMode.tooltip),
+              // The full pedalboard page (0) is Home at full width, so it
+              // keeps Home selected in the drawer too.
+              selected: _selectedWidget == _homePage || _selectedWidget == 0,
               onTap: () {
                 _closeDrawerIfOpen();
                 WidgetsBinding.instance.addPostFrameCallback((_) => _onHome());
               },
             ),
             ListTile(
-              // Same place as the toolbar icon: the way back if a page with
-              // its own identical-looking screen made the icon hard to find.
-              leading: Icon(_paneMode.icon),
-              title: const Text('Home layout'),
-              subtitle: Text(
-                '${_paneMode.number} '
-                '${_paneMode.number == 1 ? 'pane' : 'panes'} — tap to cycle',
-              ),
+              leading: const Icon(Icons.camera),
+              title: const Text('Snapshots'),
+              selected: _selectedWidget == 4,
               onTap: () {
                 _closeDrawerIfOpen();
-                WidgetsBinding.instance.addPostFrameCallback((_) => _cyclePaneMode());
-              },
-            ),
-            ListTile(
-              leading: const Icon(Icons.music_note),
-              title: const Text('Pedalboards'),
-              selected: _selectedWidget == 0,
-              onTap: () {
-                _closeDrawerIfOpen();
-                WidgetsBinding.instance.addPostFrameCallback((_) => _onPedalboard());
+                WidgetsBinding.instance
+                    .addPostFrameCallback((_) => _onSnapshots());
               },
             ),
             ListTile(
@@ -715,16 +763,8 @@ class _PiEdeUIState extends State<PiEdeUI> {
               selected: _selectedWidget == 9,
               onTap: () {
                 _closeDrawerIfOpen();
-                WidgetsBinding.instance.addPostFrameCallback((_) => _onPlayer());
-              },
-            ),
-            ListTile(
-              leading: const Icon(Icons.camera),
-              title: const Text('Snapshots'),
-              selected: _selectedWidget == 4,
-              onTap: () {
-                _closeDrawerIfOpen();
-                WidgetsBinding.instance.addPostFrameCallback((_) => _onSnapshots());
+                WidgetsBinding.instance
+                    .addPostFrameCallback((_) => _onPlayer());
               },
             ),
             const Divider(),
@@ -743,7 +783,8 @@ class _PiEdeUIState extends State<PiEdeUI> {
               selected: _selectedWidget == 6,
               onTap: () {
                 _closeDrawerIfOpen();
-                WidgetsBinding.instance.addPostFrameCallback((_) => _onBypass());
+                WidgetsBinding.instance
+                    .addPostFrameCallback((_) => _onBypass());
               },
             ),
             ListTile(
@@ -752,19 +793,31 @@ class _PiEdeUIState extends State<PiEdeUI> {
               selected: _selectedWidget == 8,
               onTap: () {
                 _closeDrawerIfOpen();
-                WidgetsBinding.instance.addPostFrameCallback((_) => _onProfiles());
+                WidgetsBinding.instance
+                    .addPostFrameCallback((_) => _onProfiles());
               },
             ),
             ListTile(
               leading: const Icon(Icons.wifi),
-              title: const Text('Wi-Fi'),
+              title: const Text('Network'),
               selected: _selectedWidget == 2,
               onTap: () {
                 _closeDrawerIfOpen();
-                WidgetsBinding.instance.addPostFrameCallback((_) => _onWiFi());
+                WidgetsBinding.instance
+                    .addPostFrameCallback((_) => _onNetwork());
               },
             ),
             const Divider(),
+            ListTile(
+              leading: const Icon(Icons.settings),
+              title: const Text('Settings'),
+              selected: _selectedWidget == _settingsPage,
+              onTap: () {
+                _closeDrawerIfOpen();
+                WidgetsBinding.instance
+                    .addPostFrameCallback((_) => _onSettings());
+              },
+            ),
             ListTile(
               leading: const Icon(Icons.power_settings_new),
               title: const Text('Power'),
@@ -804,8 +857,10 @@ class _NowPlayingAction extends StatelessWidget {
             IconButton(
               visualDensity: VisualDensity.compact,
               tooltip: player.isPlaying ? 'Pause track' : 'Resume track',
-              icon: Icon(player.isPlaying ? Icons.pause : Icons.play_arrow, size: 20),
-              onPressed: () => player.isPlaying ? player.pause() : player.resume(),
+              icon: Icon(player.isPlaying ? Icons.pause : Icons.play_arrow,
+                  size: 20),
+              onPressed: () =>
+                  player.isPlaying ? player.pause() : player.resume(),
             ),
             InkWell(
               onTap: onOpen,

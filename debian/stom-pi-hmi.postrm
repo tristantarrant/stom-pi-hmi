@@ -12,6 +12,11 @@ fi
 
 if [ "$1" = "purge" ]; then
     deb-systemd-helper purge stom-pi-hmi.service >/dev/null 2>&1 || true
+    # The generated AP password and the NetworkManager profile it belongs to.
+    # (The profile is inert without the password; remove both on purge.)
+    rm -f /etc/stom-pi/ap.pass \
+          /etc/NetworkManager/system-connections/stom-pi-ap.nmconnection
+    rmdir /etc/stom-pi 2>/dev/null || true
 fi
 
 ldconfig

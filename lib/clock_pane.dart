@@ -40,14 +40,14 @@ String formatDate(DateTime time) =>
     '${_months[time.month - 1]} ${time.year}';
 
 /// What the clock pane shows; tapping the pane walks these in order.
-enum ClockFace { clockAndDate, clock, system }
+enum ClockFace { clockAndDate, system }
 
 /// Clock/system pane for the split Home screen.
 ///
-/// Tapping cycles clock+date → clock only → CPU/memory → clock+date. The CPU
-/// and memory meters used to live in the pedalboard view's corner; they moved
-/// here so the main pane stays clean. Time comes from the local system clock,
-/// so the Pi needs a configured timezone and NTP.
+/// Tapping cycles clock+date → CPU/memory → clock+date. The CPU and memory
+/// meters used to live in the pedalboard view's corner; they moved here so the
+/// main pane stays clean. Time comes from the local system clock, so the Pi
+/// needs a configured timezone and NTP.
 class ClockPane extends StatefulWidget {
   const ClockPane({super.key, this.now, this.stats});
 
@@ -116,15 +116,10 @@ class _ClockPaneState extends State<ClockPane> {
 
   @override
   Widget build(BuildContext context) {
-    final Widget child;
-    switch (_face) {
-      case ClockFace.clockAndDate:
-        child = _buildClock(showDate: true);
-      case ClockFace.clock:
-        child = _buildClock(showDate: false);
-      case ClockFace.system:
-        child = _buildSystem();
-    }
+    final Widget child = switch (_face) {
+      ClockFace.clockAndDate => _buildClock(),
+      ClockFace.system => _buildSystem(),
+    };
     return Semantics(
       button: true,
       label: _semanticsLabel(),
@@ -141,12 +136,11 @@ class _ClockPaneState extends State<ClockPane> {
   }
 
   String _semanticsLabel() => switch (_face) {
-        ClockFace.clockAndDate => 'Clock. Tap to hide the date',
-        ClockFace.clock => 'Clock. Tap to show CPU and memory',
+        ClockFace.clockAndDate => 'Clock. Tap to show CPU and memory',
         ClockFace.system => 'CPU and memory. Tap to show the clock',
       };
 
-  Widget _buildClock({required bool showDate}) {
+  Widget _buildClock() {
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -164,24 +158,18 @@ class _ClockPaneState extends State<ClockPane> {
             ),
           ),
         ),
-        AnimatedSize(
-          duration: const Duration(milliseconds: 150),
-          curve: Curves.easeInOut,
-          child: showDate
-              ? Padding(
-                  padding: const EdgeInsets.only(top: 6),
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: Text(
-                      formatDate(_now),
-                      style: const TextStyle(
-                        color: Colors.white70,
-                        fontSize: 18,
-                      ),
-                    ),
-                  ),
-                )
-              : const SizedBox.shrink(),
+        Padding(
+          padding: const EdgeInsets.only(top: 6),
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              formatDate(_now),
+              style: const TextStyle(
+                color: Colors.white70,
+                fontSize: 18,
+              ),
+            ),
+          ),
         ),
       ],
     );

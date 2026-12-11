@@ -1,0 +1,207 @@
+#!/bin/sh
+# Stom-Pi Wi-Fi access point helper.
+#
+# Driven by the HMI's Network page through the sudoers drop-in (the service
+# runs as `stom-pi`), so it always executes as root:
+#
+#   stom-pi-ap status   print the current state as key=value lines
+#   stom-pi-ap start    create/update the NetworkManager AP profile and bring it up
+#   stom-pi-ap stop     bring it down and restore the Wi-Fi connection it replaced
+#
+# NetworkManager's shared IPv4 mode provides DHCP and DNS for the clients
+# (10.42.0.0/24) and NATs them out of any other connected interface (Ethernet),
+# so the web UI is reachable even without an uplink.
+#
+# The AP profile is deliberately `autoconnect no`: a reboot returns to the
+# normal Wi-Fi network. The only persistent state is the generated password
+# (/etc/stom-pi/ap.pass) and the NetworkManager profile itself.
+set -eu
+
+PROFILE=stom-pi-ap
+CONFFILE=/etc/stom-pi/ap.conf
+PASSFILE=/etc/stom-pi/ap.pass
+STATEFILE=/run/stom-pi-ap.previous
+
+STOM_PI_AP_SSID="Stom-Pi"
+STOM_PI_AP_DEVICE="wlan0"
+STOM_PI_AP_BAND="bg"
+if [ -r "$CONFFILE" ]; then
+    # shellcheck disable=SC1090
+    . "$CONFFILE"
+fi
+SSID=$STOM_PI_AP_SSID
+DEVICE=$STOM_PI_AP_DEVICE
+BAND=$STOM_PI_AP_BAND
+
+echo_error() { echo "error=$*"; }
+
+# Port of the mod-ui webserver: the launcher defaults to 80, /etc/default/stom-pi
+# may override it. Keep the advertised URL in step with it.
+web_port() {
+    port=""
+    if [ -r /etc/default/stom-pi ]; then
+        port=$(sed -n 's/^[[:space:]]*MOD_DEVICE_WEBSERVER_PORT=\([0-9][0-9]*\).*$/\1/p' \
+            /etc/default/stom-pi | tail -n 1)
+    fi
+    echo "${port:-80}"
+}
+
+device_exists() { [ -e "/sys/class/net/$DEVICE" ]; }
+
+ap_supported() {
+    command -v nmcli >/dev/null 2>&1 || return 1
+    device_exists || return 1
+    [ "$(nmcli -g WIFI-PROPERTIES.AP device show "$DEVICE" 2>/dev/null)" = "yes" ]
+}
+
+profile_active() {
+    command -v nmcli >/dev/null 2>&1 || return 1
+    nmcli -t -f NAME connection show --active 2>/dev/null | grep -Fxq "$PROFILE"
+}
+
+device_ip() {
+    nmcli -g IP4.ADDRESS device show "$DEVICE" 2>/dev/null | head -n 1 | cut -d/ -f1
+}
+
+# The station connection our AP replaces, so stop/failure can restore it.
+previous_wifi() {
+    nmcli -t -f NAME,TYPE connection show --active 2>/dev/null \
+        | awk -F: -v ap="$PROFILE" '$2 == "802-11-wireless" && $1 != ap { print $1; exit }'
+}
+
+print_status() {
+    supported=no
+    if ap_supported; then supported=yes; fi
+    active=no
+    if profile_active; then active=yes; fi
+    echo "supported=$supported"
+    echo "active=$active"
+    echo "device=$DEVICE"
+    echo "ssid=$SSID"
+    if [ -s "$PASSFILE" ]; then
+        echo "password=$(cat "$PASSFILE")"
+    fi
+    if [ "$active" = yes ]; then
+        ip=$(device_ip || true)
+        if [ -n "${ip:-}" ]; then
+            echo "ip=$ip"
+            echo "url=http://$ip:$(web_port)"
+        fi
+    fi
+}
+
+ensure_password() {
+    if [ ! -s "$PASSFILE" ]; then
+        install -d -m 0755 /etc/stom-pi
+        # 16 hex characters (64 bits), valid for WPA2 (8..63 characters).
+        old_umask=$(umask)
+        umask 077
+        od -An -N8 -tx1 /dev/urandom | tr -d ' \n' > "$PASSFILE"
+        umask "$old_umask"
+        chmod 0600 "$PASSFILE"
+    fi
+    cat "$PASSFILE"
+}
+
+set_profile() {
+    password=$(ensure_password)
+    if nmcli -t -f NAME connection show 2>/dev/null | grep -Fxq "$PROFILE"; then
+        nmcli connection modify "$PROFILE" \
+            connection.autoconnect no \
+            802-11-wireless.ssid "$SSID" \
+            802-11-wireless.mode ap \
+            802-11-wireless.band "$BAND" \
+            802-11-wireless-security.key-mgmt wpa-psk \
+            802-11-wireless-security.psk "$password" \
+            ipv4.method shared \
+            ipv6.method ignore
+    else
+        nmcli connection add type wifi ifname "$DEVICE" con-name "$PROFILE" \
+            connection.autoconnect no \
+            802-11-wireless.ssid "$SSID" \
+            802-11-wireless.mode ap \
+            802-11-wireless.band "$BAND" \
+            802-11-wireless-security.key-mgmt wpa-psk \
+            802-11-wireless-security.psk "$password" \
+            ipv4.method shared \
+            ipv6.method ignore
+    fi
+}
+
+restore_previous() {
+    [ -s "$STATEFILE" ] || return 0
+    previous=$(cat "$STATEFILE")
+    [ -n "$previous" ] || return 0
+    nmcli connection up "$previous" >/dev/null 2>&1 || true
+}
+
+do_start() {
+    if ! command -v nmcli >/dev/null 2>&1; then
+        echo_error "NetworkManager (nmcli) is not installed"
+        exit 1
+    fi
+    if ! device_exists; then
+        echo_error "$DEVICE not found"
+        exit 1
+    fi
+    if ! ap_supported; then
+        echo_error "$DEVICE does not support access point mode"
+        exit 1
+    fi
+
+    previous=$(previous_wifi || true)
+    printf '%s\n' "$previous" > "$STATEFILE" 2>/dev/null || true
+
+    if ! set_profile; then
+        echo_error "could not create the access point profile"
+        exit 1
+    fi
+    if ! nmcli connection up "$PROFILE" >/dev/null 2>&1; then
+        # NetworkManager sometimes needs the interface released from the
+        # station connection before an AP profile can be activated.
+        nmcli device disconnect "$DEVICE" >/dev/null 2>&1 || true
+        if ! nmcli connection up "$PROFILE" >/dev/null 2>&1; then
+            restore_previous
+            echo_error "could not start the access point"
+            exit 1
+        fi
+    fi
+
+    i=0
+    ip=""
+    while [ "$i" -lt 20 ]; do
+        ip=$(device_ip || true)
+        [ -n "$ip" ] && break
+        i=$((i + 1))
+        sleep 0.5
+    done
+    if [ -z "$ip" ]; then
+        nmcli connection down "$PROFILE" >/dev/null 2>&1 || true
+        restore_previous
+        echo_error "the access point started but got no IPv4 address"
+        exit 1
+    fi
+    print_status
+}
+
+do_stop() {
+    if profile_active; then
+        if ! nmcli connection down "$PROFILE" >/dev/null 2>&1; then
+            echo_error "could not stop the access point"
+            exit 1
+        fi
+    fi
+    restore_previous
+    rm -f "$STATEFILE"
+    print_status
+}
+
+case "${1:-status}" in
+    status) print_status ;;
+    start) do_start ;;
+    stop) do_stop ;;
+    *)
+        echo_error "unknown command: ${1:-}"
+        exit 2
+        ;;
+esac

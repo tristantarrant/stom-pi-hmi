@@ -82,6 +82,18 @@ install -D -m 644 "$SCRIPT_DIR/${PKG}.conf"    "$STAGE_DIR/etc/ld.so.conf.d/${PK
 # sudo drops any file in sudoers.d whose name contains a dot, and requires 0440.
 install -D -m 0440 "$SCRIPT_DIR/${PKG}.sudoers" "$STAGE_DIR/etc/sudoers.d/${PKG}"
 
+# Wi-Fi access point helper (root, via the sudoers drop-in) and its conffile.
+install -D -m 755 "$SCRIPT_DIR/stom-pi-ap"      "$STAGE_DIR/usr/libexec/stom-pi-ap"
+install -D -m 644 "$SCRIPT_DIR/stom-pi-ap.conf" "$STAGE_DIR/etc/stom-pi/ap.conf"
+
+# This path does not run debhelper, so the conffiles have to be declared by
+# hand. Only the new AP conffile is listed: declaring the pre-existing
+# sudoers/ld.so files would make dpkg treat their on-disk copies as locally
+# modified during this upgrade (possible prompt, and keeping the old sudoers
+# would break the helper). debhelper's dh_installdeb handles the rules path.
+printf '/etc/stom-pi/ap.conf\n' > "$STAGE_DIR/DEBIAN/conffiles"
+chmod 644 "$STAGE_DIR/DEBIAN/conffiles"
+
 # --- control -----------------------------------------------------------------
 SIZE="$(du -sk "$STAGE_DIR" | awk '{print $1}')"
 

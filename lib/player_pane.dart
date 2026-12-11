@@ -92,17 +92,15 @@ class PlayerPane extends StatelessWidget {
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
                         IconButton(
-                          iconSize: 22,
-                          visualDensity: VisualDensity.compact,
+                          iconSize: 26,
                           tooltip: 'Stop',
                           onPressed:
                               p.state == PlayerState.stopped ? null : p.stop,
                           icon: const Icon(Icons.stop),
                         ),
-                        const SizedBox(width: 8),
+                        const SizedBox(width: 12),
                         IconButton.filled(
-                          iconSize: 24,
-                          visualDensity: VisualDensity.compact,
+                          iconSize: 30,
                           tooltip: p.isPlaying ? 'Pause' : 'Play',
                           onPressed: track == null ? null : () => _toggle(p),
                           icon: Icon(
@@ -137,13 +135,9 @@ class PlayerPane extends StatelessWidget {
                         style:
                             const TextStyle(color: Colors.orange, fontSize: 10),
                       ),
+                    // Keeps the transport centred in the tall pane (the title
+                    // and progress stay at the top).
                     const Spacer(),
-                    const Center(
-                      child: Text(
-                        'Tap for the player',
-                        style: TextStyle(fontSize: 10, color: Colors.white38),
-                      ),
-                    ),
                   ],
                 ),
               );

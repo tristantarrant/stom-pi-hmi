@@ -27,8 +27,10 @@ void main() {
       required List<String?> names,
       int selected = 0,
       ValueChanged<int>? onSelect,
+      double width = 400,
+      double height = 200,
     }) async {
-      tester.view.physicalSize = const Size(400, 400);
+      tester.view.physicalSize = const Size(800, 600);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
       await tester.pumpWidget(
@@ -37,8 +39,8 @@ void main() {
           home: Scaffold(
             body: Center(
               child: SizedBox(
-                width: 400,
-                height: 200,
+                width: width,
+                height: height,
                 child: ProgramSlots(
                   names: names,
                   selected: selected,
@@ -77,6 +79,46 @@ void main() {
       for (final name in ['Alpha', 'Bravo', 'Charlie', 'Delta', 'Echo']) {
         expect(find.text(name), findsOneWidget);
       }
+    });
+
+    testWidgets('keeps the boxes square in a tall narrow pane', (tester) async {
+      // The lower half of the 60% main pane: ~467 x 198 logical pixels.
+      await pumpSlots(
+        tester,
+        names: ['Alpha', 'Bravo', 'Charlie', 'Delta', 'Echo'],
+        width: 467,
+        height: 198,
+      );
+
+      final rects = [
+        for (var slot = 0; slot < programSlotCount; slot++)
+          tester.getRect(find.byKey(ValueKey('program-slot-$slot'))),
+      ];
+      for (final rect in rects) {
+        expect(rect.width, moreOrLessEquals(rect.height, epsilon: 0.1),
+            reason: 'a box is not square');
+        expect(rect.width, moreOrLessEquals(rects.first.width, epsilon: 0.1));
+      }
+      // Centred in the (much taller) lower half instead of stretched.
+      final area = tester.getRect(find.byType(ProgramSlots));
+      expect(rects.first.top, greaterThan(area.top));
+      expect(rects.first.bottom, lessThan(area.bottom));
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('shrinks instead of overflowing in a short pane',
+        (tester) async {
+      await pumpSlots(
+        tester,
+        names: ['Alpha', 'Bravo', 'Charlie', 'Delta', 'Echo'],
+        width: 400,
+        height: 40,
+      );
+
+      final rect = tester.getRect(find.byKey(const ValueKey('program-slot-0')));
+      expect(rect.width, moreOrLessEquals(40, epsilon: 0.1));
+      expect(rect.height, moreOrLessEquals(40, epsilon: 0.1));
+      expect(tester.takeException(), isNull);
     });
 
     testWidgets('highlights the selected slot in its own colour',

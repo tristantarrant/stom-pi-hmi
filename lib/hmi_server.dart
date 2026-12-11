@@ -99,7 +99,8 @@ class InitialStateEvent {
   final int pedalboardIndex;
   final int count;
   final List<PedalboardEntry> pedalboards;
-  InitialStateEvent(this.bankId, this.pedalboardIndex, this.count, this.pedalboards);
+  InitialStateEvent(
+      this.bankId, this.pedalboardIndex, this.count, this.pedalboards);
 }
 
 /// The `boot` message: display brightness, quick-bypass mode, tuner mute,
@@ -109,7 +110,8 @@ class BootEvent {
   final int quickBypassMode;
   final bool tunerMute;
   final int profileIndex;
-  BootEvent(this.brightness, this.quickBypassMode, this.tunerMute, this.profileIndex);
+  BootEvent(
+      this.brightness, this.quickBypassMode, this.tunerMute, this.profileIndex);
 }
 
 /// Event emitted when a pedalboard change command is received
@@ -282,16 +284,26 @@ class HMIServer {
   int _pedalboardAccBank = 0;
 
   // Stream controllers for events
-  final _pedalboardChangeController = StreamController<PedalboardChangeEvent>.broadcast();
-  final _pedalboardLoadController = StreamController<PedalboardLoadEvent>.broadcast();
-  final _pedalboardListController = StreamController<PedalboardListEvent>.broadcast();
-  final _initialStateController = StreamController<InitialStateEvent>.broadcast();
+  final _pedalboardChangeController =
+      StreamController<PedalboardChangeEvent>.broadcast();
+  final _pedalboardLoadController =
+      StreamController<PedalboardLoadEvent>.broadcast();
+  final _pedalboardListController =
+      StreamController<PedalboardListEvent>.broadcast();
+  final _initialStateController =
+      StreamController<InitialStateEvent>.broadcast();
   final _bankListController = StreamController<BankListEvent>.broadcast();
   final _bootController = StreamController<BootEvent>.broadcast();
   final _tunerController = StreamController<TunerEvent>.broadcast();
-  final _tunerSettingsController = StreamController<TunerSettingsEvent>.broadcast();
+  final _tunerSettingsController =
+      StreamController<TunerSettingsEvent>.broadcast();
   final _snapshotsController = StreamController<SnapshotsEvent>.broadcast();
   final _menuItemController = StreamController<MenuItemEvent>.broadcast();
+
+  /// Last known value of each `c` menu item. Settings pages are rebuilt from
+  /// scratch when they are opened, so they seed their controls from this cache
+  /// instead of showing defaults until the next host push.
+  final Map<int, dynamic> _menuItemValues = {};
   final _fileParamController = StreamController<FileParamEvent>.broadcast();
   final _pedalboardClearController = StreamController<void>.broadcast();
   final _connectController = StreamController<void>.broadcast();
@@ -300,16 +312,20 @@ class HMIServer {
   Stream<BankListEvent> get onBankList => _bankListController.stream;
 
   /// Stream of pedalboard change events
-  Stream<PedalboardChangeEvent> get onPedalboardChange => _pedalboardChangeController.stream;
+  Stream<PedalboardChangeEvent> get onPedalboardChange =>
+      _pedalboardChangeController.stream;
 
   /// Stream of pedalboard load events
-  Stream<PedalboardLoadEvent> get onPedalboardLoad => _pedalboardLoadController.stream;
+  Stream<PedalboardLoadEvent> get onPedalboardLoad =>
+      _pedalboardLoadController.stream;
 
   /// Stream of pedalboard listings (response to [getPedalboards])
-  Stream<PedalboardListEvent> get onPedalboardList => _pedalboardListController.stream;
+  Stream<PedalboardListEvent> get onPedalboardList =>
+      _pedalboardListController.stream;
 
   /// Stream of initial-state notifications
-  Stream<InitialStateEvent> get onInitialState => _initialStateController.stream;
+  Stream<InitialStateEvent> get onInitialState =>
+      _initialStateController.stream;
 
   /// Stream of boot notifications
   Stream<BootEvent> get onBoot => _bootController.stream;
@@ -318,13 +334,17 @@ class HMIServer {
   Stream<TunerEvent> get onTuner => _tunerController.stream;
 
   /// Stream of tuner input / reference-frequency announcements (`ti`/`tr`)
-  Stream<TunerSettingsEvent> get onTunerSettings => _tunerSettingsController.stream;
+  Stream<TunerSettingsEvent> get onTunerSettings =>
+      _tunerSettingsController.stream;
 
   /// Stream of snapshots events
   Stream<SnapshotsEvent> get onSnapshots => _snapshotsController.stream;
 
   /// Stream of menu item events
   Stream<MenuItemEvent> get onMenuItem => _menuItemController.stream;
+
+  /// Last known value of a `c` menu item (host push or local announcement).
+  dynamic menuItemValue(int menuId) => _menuItemValues[menuId];
 
   /// Stream of file parameter events
   Stream<FileParamEvent> get onFileParam => _fileParamController.stream;
@@ -408,7 +428,10 @@ class HMIServer {
         log.warning('No host has connected to the HMI yet. Check the mod-ui '
             'environment: MOD_HMI_TRANSPORT must be "tcp" and MOD_HMI_TCP_PORT '
             'must match a listening port (this app listens on '
-            '${[port, ...alsoListen].join(' and ')}; mod-ui defaults to 5000).');
+            '${[
+          port,
+          ...alsoListen
+        ].join(' and ')}; mod-ui defaults to 5000).');
       });
     }
   }
@@ -687,11 +710,14 @@ class HMIServer {
   void _reconcileTuner() {
     if (_tunerInputNeedsSync) {
       log.info("Reconnected, re-applying tuner input $_tunerInput");
-      _tunerInputNeedsSync = !_send('${HMIProtocol.CMD_TUNER_INPUT} $_tunerInput');
+      _tunerInputNeedsSync =
+          !_send('${HMIProtocol.CMD_TUNER_INPUT} $_tunerInput');
     }
     if (_tunerRefNeedsSync) {
-      log.info("Reconnected, re-applying tuner reference frequency $_tunerRefFreq");
-      _tunerRefNeedsSync = !_send('${HMIProtocol.CMD_TUNER_REF_FREQ} $_tunerRefFreq');
+      log.info(
+          "Reconnected, re-applying tuner reference frequency $_tunerRefFreq");
+      _tunerRefNeedsSync =
+          !_send('${HMIProtocol.CMD_TUNER_REF_FREQ} $_tunerRefFreq');
     }
     if (_tunerMuteNeedsSync) {
       log.info("Reconnected, re-applying tuner mute $_tunerMute");
@@ -738,7 +764,8 @@ class HMIServer {
     _pendingTimer?.cancel();
     _pendingTimer = Timer(const Duration(seconds: 8), () {
       if (_pending.isEmpty) return;
-      log.warning("No HMI reply for ${_pending.first.command}, dropping ${_pending.length} pending request(s)");
+      log.warning(
+          "No HMI reply for ${_pending.first.command}, dropping ${_pending.length} pending request(s)");
       _clearPending();
     });
   }
@@ -793,7 +820,8 @@ class HMIServer {
         _onPedalboardsResponse(data);
         break;
       default:
-        if (data.isNotEmpty) log.fine("Response data for ${request.command}: $data");
+        if (data.isNotEmpty)
+          log.fine("Response data for ${request.command}: $data");
         break;
     }
   }
@@ -848,7 +876,8 @@ class HMIServer {
       return;
     }
 
-    _snapshots = _snapshotAcc.values.toList()..sort((a, b) => a.index.compareTo(b.index));
+    _snapshots = _snapshotAcc.values.toList()
+      ..sort((a, b) => a.index.compareTo(b.index));
     _snapshotsController.add(SnapshotsEvent(_currentSnapshotIndex, _snapshots));
   }
 
@@ -904,7 +933,8 @@ class HMIServer {
       return;
     }
 
-    final banks = _bankAcc.values.toList()..sort((a, b) => a.id.compareTo(b.id));
+    final banks = _bankAcc.values.toList()
+      ..sort((a, b) => a.id.compareTo(b.id));
     _bankListController.add(BankListEvent(banks));
   }
 
@@ -918,7 +948,9 @@ class HMIServer {
     _pedalboardAcc.clear();
     _pedalboardAccBank = bankId;
     _sendListRequest(_PendingRequest(HMIProtocol.CMD_PEDALBOARDS,
-        props: HMIProtocol.FLAG_PAGINATION_INITIAL_REQ, index: 0, bank: bankId));
+        props: HMIProtocol.FLAG_PAGINATION_INITIAL_REQ,
+        index: 0,
+        bank: bankId));
   }
 
   /// Decode the entries of a `p` window, with their 0-based bank positions.
@@ -938,7 +970,8 @@ class HMIServer {
         final index = int.tryParse(tokens[i]);
         final flags = int.tryParse(tokens[i + 1]);
         if (index == null || flags == null) break;
-        result.add(PedalboardEntry(index, tokens[i + 2], flags, position: position));
+        result.add(
+            PedalboardEntry(index, tokens[i + 2], flags, position: position));
       }
     } else {
       for (var i = 0; i + 1 < tokens.length; i += 2, position++) {
@@ -955,7 +988,8 @@ class HMIServer {
     final window = _parseWindow(data);
 
     if (window == null) {
-      _pedalboardListController.add(PedalboardListEvent(_pedalboardAccBank, []));
+      _pedalboardListController
+          .add(PedalboardListEvent(_pedalboardAccBank, []));
       return;
     }
 
@@ -973,7 +1007,8 @@ class HMIServer {
 
     final pedalboards = _pedalboardAcc.values.toList()
       ..sort((a, b) => a.position.compareTo(b.position));
-    _pedalboardListController.add(PedalboardListEvent(_pedalboardAccBank, pedalboards));
+    _pedalboardListController
+        .add(PedalboardListEvent(_pedalboardAccBank, pedalboards));
   }
 
   /// Fetch a bank's pedalboards without the push event, paging through the
@@ -1046,11 +1081,12 @@ class HMIServer {
     final tail = factory
         ? (rest.length > 2 ? rest.sublist(2) : <String>[])
         : (rest.isNotEmpty ? rest.sublist(1) : <String>[]);
-    pedalboards.addAll(
-        _parsePedalboardEntries(_Window(count, start, end, tail)));
+    pedalboards
+        .addAll(_parsePedalboardEntries(_Window(count, start, end, tail)));
 
     log.info("Initial state: bank=$bankId current=$current count=$count");
-    _initialStateController.add(InitialStateEvent(bankId, current, count, pedalboards));
+    _initialStateController
+        .add(InitialStateEvent(bankId, current, count, pedalboards));
   }
 
   void _handleBoot(Socket client, List<String> args) {
@@ -1070,14 +1106,16 @@ class HMIServer {
     log.info("Boot: brightness=$brightness qbmode=$quickBypassMode "
         "tunermute=$tunerMute profile=$profileIndex");
     _tunerMute = tunerMute;
-    _bootController.add(BootEvent(brightness, quickBypassMode, tunerMute, profileIndex));
+    _bootController
+        .add(BootEvent(brightness, quickBypassMode, tunerMute, profileIndex));
   }
 
   void _handlePedalboardChange(Socket client, List<String> args) {
     final index = args.isEmpty ? null : int.tryParse(args[0]);
 
     if (index == null) {
-      log.warning("Pedalboard change: invalid index '${args.isEmpty ? '' : args[0]}'");
+      log.warning(
+          "Pedalboard change: invalid index '${args.isEmpty ? '' : args[0]}'");
       _sendResponse(client, -1);
       return;
     }
@@ -1122,8 +1160,10 @@ class HMIServer {
 
     if (index != null) {
       _currentSnapshotIndex = index;
-      log.info("Snapshot name set: index=$index name=${tokens.length > 1 ? tokens[1] : ''}");
-      _snapshotsController.add(SnapshotsEvent(_currentSnapshotIndex, _snapshots));
+      log.info(
+          "Snapshot name set: index=$index name=${tokens.length > 1 ? tokens[1] : ''}");
+      _snapshotsController
+          .add(SnapshotsEvent(_currentSnapshotIndex, _snapshots));
     }
 
     _sendResponse(client, 0);
@@ -1167,9 +1207,11 @@ class HMIServer {
       _tunerInput = input!;
       _tunerInputNeedsSync = false;
       log.info("Tuner input set to $input");
-      _tunerSettingsController.add(TunerSettingsEvent(_tunerInput, _tunerRefFreq));
+      _tunerSettingsController
+          .add(TunerSettingsEvent(_tunerInput, _tunerRefFreq));
     } else {
-      log.warning("Tuner input: invalid value '${args.isEmpty ? '' : args[0]}'");
+      log.warning(
+          "Tuner input: invalid value '${args.isEmpty ? '' : args[0]}'");
     }
 
     _sendResponse(client, 0);
@@ -1186,9 +1228,11 @@ class HMIServer {
       _tunerRefFreq = freq;
       _tunerRefNeedsSync = false;
       log.info("Tuner reference frequency set to $freq Hz");
-      _tunerSettingsController.add(TunerSettingsEvent(_tunerInput, _tunerRefFreq));
+      _tunerSettingsController
+          .add(TunerSettingsEvent(_tunerInput, _tunerRefFreq));
     } else {
-      log.warning("Tuner reference frequency: invalid value '${args.isEmpty ? '' : args[0]}'");
+      log.warning(
+          "Tuner reference frequency: invalid value '${args.isEmpty ? '' : args[0]}'");
     }
 
     _sendResponse(client, 0);
@@ -1231,12 +1275,15 @@ class HMIServer {
       if (menuId == null) break;
 
       final raw = pairs[i + 1];
-      final value = raw.contains('.') ? (double.tryParse(raw) ?? 0.0) : (int.tryParse(raw) ?? 0);
+      final value = raw.contains('.')
+          ? (double.tryParse(raw) ?? 0.0)
+          : (int.tryParse(raw) ?? 0);
 
       if (menuId == HMIProtocol.MENU_ID_TUNER_MUTE) {
         _tunerMute = value != 0;
       }
 
+      _menuItemValues[menuId] = value;
       log.info("Menu item change: id=$menuId, value=$value");
       _menuItemController.add(MenuItemEvent(menuId, value));
     }
@@ -1258,7 +1305,8 @@ class HMIServer {
     final paramUri = tokens[1];
     final path = tokens.sublist(2).join(' ');
 
-    log.info("File param current: instance=$instance, uri=$paramUri, path=$path");
+    log.info(
+        "File param current: instance=$instance, uri=$paramUri, path=$path");
     _fileParamController.add(FileParamEvent(instance, paramUri, path));
     _sendResponse(client, 0);
   }
@@ -1309,8 +1357,10 @@ class HMIServer {
   /// carry as [PedalboardEntry.position]).
   void loadPedalboard(int pedalboardIndex, {int? bankId}) {
     final effectiveBankId = bankId ?? _currentBankId;
-    final command = '${HMIProtocol.CMD_PEDALBOARD_LOAD} $effectiveBankId $pedalboardIndex';
-    log.info("Requesting pedalboard load: bankId=$effectiveBankId, index=$pedalboardIndex");
+    final command =
+        '${HMIProtocol.CMD_PEDALBOARD_LOAD} $effectiveBankId $pedalboardIndex';
+    log.info(
+        "Requesting pedalboard load: bankId=$effectiveBankId, index=$pedalboardIndex");
     _send(command);
   }
 
@@ -1368,7 +1418,8 @@ class HMIServer {
   Future<bool> mergeBanksIntoBank(int bankId, List<int> bankIds) async {
     final selected = bankIds.toSet().where((b) => b >= 0).toList()..sort();
     if (bankId < 0 || selected.isEmpty) {
-      log.warning('Refusing to merge banks: destination=$bankId sources=$bankIds');
+      log.warning(
+          'Refusing to merge banks: destination=$bankId sources=$bankIds');
       return false;
     }
 
@@ -1385,9 +1436,11 @@ class HMIServer {
   Future<bool> removePedalboardFromBank(int bankId, int position) async {
     if (bankId < 0 || position < 0) return false;
     log.info('Removing pedalboard $position from bank $bankId');
-    final reply = await _request('${HMIProtocol.CMD_PEDALBOARD_DELETE} $bankId $position');
+    final reply = await _request(
+        '${HMIProtocol.CMD_PEDALBOARD_DELETE} $bankId $position');
     if (!reply.ok) {
-      log.warning('Removing pedalboard $position from bank $bankId failed: $reply');
+      log.warning(
+          'Removing pedalboard $position from bank $bankId failed: $reply');
     }
     return reply.ok;
   }
@@ -1402,20 +1455,23 @@ class HMIServer {
     log.info('Moving pedalboard $from -> $to in bank $bankId');
     final reply = await _request(
         '${HMIProtocol.CMD_REORDER_PBS_IN_BANK} $bankId $from $to');
-    if (!reply.ok) log.warning('Reordering pedalboards in bank $bankId failed: $reply');
+    if (!reply.ok)
+      log.warning('Reordering pedalboards in bank $bankId failed: $reply');
     return reply.ok;
   }
 
   /// Set a plugin parameter value (`cps <instance> <port symbol> <value>`)
   void setParameter(String instance, String portSymbol, double value) {
-    final command = '${HMIProtocol.CMD_CONTROL_PARAM_SET} $instance $portSymbol $value';
+    final command =
+        '${HMIProtocol.CMD_CONTROL_PARAM_SET} $instance $portSymbol $value';
     log.info("Setting parameter: $instance/$portSymbol = $value");
     _send(command);
   }
 
   /// Set a plugin file parameter value (`fps <instance> <uri> <path>`)
   void setFileParameter(String instance, String paramUri, String path) {
-    final command = '${HMIProtocol.CMD_FILE_PARAM_SET} $instance $paramUri $path';
+    final command =
+        '${HMIProtocol.CMD_FILE_PARAM_SET} $instance $paramUri $path';
     log.info("Setting file parameter: $instance/$paramUri = $path");
     _send(command);
   }
@@ -1444,7 +1500,8 @@ class HMIServer {
       return false;
     }
     log.info("Saving pedalboard as '$clean'");
-    final reply = await _request('${HMIProtocol.CMD_PEDALBOARD_SAVE_AS} $clean');
+    final reply =
+        await _request('${HMIProtocol.CMD_PEDALBOARD_SAVE_AS} $clean');
     if (!reply.ok) log.warning("Pedalboard save-as failed: $reply");
     return reply.ok;
   }
@@ -1564,6 +1621,7 @@ class HMIServer {
   /// transport page — would keep showing the previous value until something
   /// else pushed one.
   void _announceMenuItem(int menuId, int value) {
+    _menuItemValues[menuId] = value;
     if (_menuItemController.isClosed) return;
     _menuItemController.add(MenuItemEvent(menuId, value));
   }
@@ -1610,12 +1668,31 @@ class HMIServer {
 
   /// Set MIDI clock source (0=internal, 1=MIDI, 2=Ableton Link)
   void setMidiClockSource(int source) {
-    setMenuItem(HMIProtocol.MENU_ID_MIDI_CLK_SOURCE, source);
+    if (setMenuItem(HMIProtocol.MENU_ID_MIDI_CLK_SOURCE, source)) {
+      _announceMenuItem(HMIProtocol.MENU_ID_MIDI_CLK_SOURCE, source);
+    }
   }
 
   /// Set MIDI clock send (0=off, 1=on)
   void setMidiClockSend(bool send) {
-    setMenuItem(HMIProtocol.MENU_ID_MIDI_CLK_SEND, send ? 1 : 0);
+    final value = send ? 1 : 0;
+    if (setMenuItem(HMIProtocol.MENU_ID_MIDI_CLK_SEND, value)) {
+      _announceMenuItem(HMIProtocol.MENU_ID_MIDI_CLK_SEND, value);
+    }
+  }
+
+  /// Set the snapshot program-change channel (0 = off, 1-16).
+  void setSnapshotPrgCh(int channel) {
+    if (setMenuItem(HMIProtocol.MENU_ID_SNAPSHOT_PRGCHGE, channel)) {
+      _announceMenuItem(HMIProtocol.MENU_ID_SNAPSHOT_PRGCHGE, channel);
+    }
+  }
+
+  /// Set the pedalboard program-change channel (0 = off, 1-16).
+  void setPedalboardPrgCh(int channel) {
+    if (setMenuItem(HMIProtocol.MENU_ID_PB_PRGCHNGE, channel)) {
+      _announceMenuItem(HMIProtocol.MENU_ID_PB_PRGCHNGE, channel);
+    }
   }
 
   // ============ Profile Commands ============

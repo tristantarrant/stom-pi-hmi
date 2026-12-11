@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 /// Number of program-change slots shown in the pedalboard pane — the five
@@ -61,16 +63,21 @@ class ProgramSlots extends StatelessWidget {
     return LayoutBuilder(
       builder: (context, constraints) {
         final slotWidth = constraints.maxWidth / programSlotCount;
-        final numberSize = (slotWidth * 0.32).clamp(18.0, 34.0);
-        final nameSize = (slotWidth * 0.16).clamp(9.0, 14.0);
+        // Keep the boxes square-ish: the lower half of a 60% pane is much
+        // taller than a slot is wide, so the side is capped by the width (with
+        // 3 px of padding per side and a little slack) and the row is centred.
+        final side =
+            math.min(slotWidth - 6.5, constraints.maxHeight).clamp(1.0, 400.0);
         return Row(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisAlignment: MainAxisAlignment.center,
           children: [
             for (var slot = 0; slot < programSlotCount; slot++)
-              Expanded(
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 3),
-                  child: _buildSlot(slot, numberSize, nameSize),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 3),
+                child: SizedBox(
+                  width: side,
+                  height: side,
+                  child: _buildSlot(slot, side),
                 ),
               ),
           ],
@@ -79,15 +86,23 @@ class ProgramSlots extends StatelessWidget {
     );
   }
 
-  Widget _buildSlot(int slot, double numberSize, double nameSize) {
+  Widget _buildSlot(int slot, double side) {
     final isSelected = slot == selected;
     final name = slot < names.length ? names[slot] : null;
     final accent = programSlotColors[slot % programSlotColors.length];
+    final numberSize = (side * 0.28).clamp(12.0, 32.0);
+    final nameSize = (side * 0.13).clamp(7.0, 13.0);
+    final nameLines = side >= 110 ? 3 : 2;
+    // Tiny boxes (which do not occur in the real layouts) drop the name rather
+    // than overflowing; the smaller padding/gap keeps the number centred.
+    final showName = side >= 56;
+    final verticalPadding = (side * 0.08).clamp(2.0, 6.0);
+    final gap = (side * 0.07).clamp(2.0, 6.0);
     return GestureDetector(
       onTap: onSelect == null ? null : () => onSelect!(slot),
       child: Container(
         key: ValueKey('program-slot-$slot'),
-        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+        padding: EdgeInsets.symmetric(horizontal: 4, vertical: verticalPadding),
         decoration: BoxDecoration(
           color: isSelected
               ? accent.withValues(alpha: 0.22)
@@ -112,12 +127,12 @@ class ProgramSlots extends StatelessWidget {
                   height: 1.0,
                 ),
               ),
-              if (name != null && name.isNotEmpty) ...[
-                const SizedBox(height: 6),
+              if (showName && name != null && name.isNotEmpty) ...[
+                SizedBox(height: gap),
                 Text(
                   name,
                   textAlign: TextAlign.center,
-                  maxLines: 3,
+                  maxLines: nameLines,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     color: isSelected ? Colors.white : Colors.white70,

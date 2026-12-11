@@ -44,6 +44,9 @@ class PedalboardsWidget extends StatefulWidget {
   /// Opens the full-screen pedalboard page; used by the compact pane.
   final VoidCallback? onOpenFull;
 
+  /// JPEG asset drawn behind the pedalboards (see `backgrounds.dart`).
+  final String backgroundAsset;
+
   const PedalboardsWidget(
       {super.key,
       this.hmiServer,
@@ -56,7 +59,8 @@ class PedalboardsWidget extends StatefulWidget {
       this.liveBpm,
       this.liveBpb,
       this.compact = false,
-      this.onOpenFull});
+      this.onOpenFull,
+      this.backgroundAsset = 'assets/rust.jpg'});
 
   @override
   State<PedalboardsWidget> createState() => _PedalboardsWidgetState();
@@ -1158,7 +1162,7 @@ class _PedalboardsWidgetState extends State<PedalboardsWidget> {
 
     return Stack(children: [
       Image.asset(
-        'assets/pedalboard.jpg',
+        widget.backgroundAsset,
         width: double.infinity,
         height: double.infinity,
         fit: BoxFit.cover,
@@ -1262,7 +1266,7 @@ class _PedalboardsWidgetState extends State<PedalboardsWidget> {
       return Stack(
         children: [
           Image.asset(
-            'assets/pedalboard.jpg',
+            widget.backgroundAsset,
             fit: BoxFit.cover,
             width: double.infinity,
             height: double.infinity,
